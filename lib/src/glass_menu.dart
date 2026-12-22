@@ -290,9 +290,6 @@ abstract final class _MorphSprings {
   // spring.
   static const double narrowResponse = 2 * math.pi / 28;
 
-  /// How far the source shrinks (and travels toward the menu's center).
-  static const double sourceEnd = 0.25;
-
   /// How deep the menu's content is blurred at the start (points), and
   /// once the menu is closing.
   static const double blur = 8;
@@ -579,19 +576,7 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
   // edit menu's capsule is gone ([_GlassMenuOverlay.closeTo]).
   late Rect _src = widget.source;
   late Widget _sourceContent = widget.sourceContent;
-  late Color? _sourceTint = widget.sourceTint;
   bool _sourceGone = false;
-
-  // Where the source melts to and the menu grows from: the source, or the
-  // circle at its end.
-  Rect get _origin => widget.fromEnd && !_sourceGone
-      ? Rect.fromLTWH(
-          _src.right - _src.height,
-          _src.top,
-          _src.height,
-          _src.height,
-        )
-      : _src;
   GlassMenuItem? _highlight;
   final _GlassPressFeed _feed = _GlassPressFeed();
 
@@ -915,6 +900,17 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
     if (_sub != null && _subSpring.target == 0 && _subSpring.isSettled) {
       _sub = null;
     }
+    // Hand the real trigger back as soon as the closing morph visually
+    // arrives at the trigger instead of waiting ~0.5s for tiny spring tails.
+    if (_closing &&
+        !_isContext &&
+        _progress.value <= 0.008 &&
+        (_progress.velocity.abs() < 2.0 || _progress.isSettled)) {
+      _ticker.stop();
+      _last = null;
+      widget.onClosed();
+      return;
+    }
     if (_progress.isSettled &&
         _narrow.isSettled &&
         _y.isSettled &&
@@ -964,7 +960,6 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
     }
     setState(() {
       _sourceContent = content;
-      _sourceTint = tint;
       if (source != null) {
         _src = source;
       }
@@ -1048,56 +1043,28 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
     }
     final Rect menu = _menu!;
     final Rect s = _src;
-    final Rect o = _origin;
     final double p = _progress.value;
     final bool dark =
         (widget.brightness ?? media.platformBrightness) == Brightness.dark;
 
-    // The source: shrinks to a quarter, a quarter of the way to the
-    // menu's center, its capsule narrowing to a circle.
-    final double ks = 1 + (_MorphSprings.sourceEnd - 1) * p;
-    // (Melting from its end, it narrows into its end's circle.)
-    final double sw = ui.lerpDouble(s.width, s.height, _narrow.value)!;
-    final Offset base = Offset(
-      ui.lerpDouble(s.center.dx, o.center.dx, _narrow.value)!,
-      s.center.dy,
-    );
-    final Offset sc =
-        base + (menu.center - base) * (_MorphSprings.sourceEnd * p);
-    final Rect sourceRect = Rect.fromCenter(
-      center: sc,
-      width: math.max(sw * ks, 0),
-      height: math.max(s.height * ks, 0),
-    );
-
-    // The menu: from a circle half the source's height across, at the
-    // source's center, to its place; its height from its width's to its
-    // own, its corners from round to 34pt.
-    final double k0 = (s.height / 2) / _MenuMetrics.width;
-    final double km = k0 + (1 - k0) * p;
-    final double bh = ui.lerpDouble(_MenuMetrics.width, menu.height, p)!;
-    // Round until about halfway, then its own corners (UIKit's blob stays
-    // a circle longer than a linear change of the corners).
+    // Grow directly from the trigger's own rect into the menu rect and back
+    // (single glass shape, no detached circle bubble or drifting duplicate).
     final double pc = p.clamp(0.0, 1.0);
-    final double radius =
-        km *
-        ui.lerpDouble(_MenuMetrics.width / 2, _MenuMetrics.radius, pc * pc)!;
+    final double sourceRadius = s.shortestSide / 2;
+    final double radius = ui.lerpDouble(sourceRadius, _MenuMetrics.radius, pc)!;
     // Under an open submenu the menu recedes to 0.97 from its top corner
     // and dims.
     final double q = _sub == null ? 0 : _subSpring.value;
     final double recede = 1 - 0.03 * q;
-    final Rect morphRect = Rect.fromCenter(
-      center: Offset(ui.lerpDouble(o.center.dx, menu.center.dx, p)!, _y.value),
-      width: math.max(_MenuMetrics.width * km, 0),
-      height: math.max(bh * km, 0),
-    );
+    final Rect morphRect = Rect.lerp(s, menu, pc)!;
     final Rect menuRect = Rect.fromLTWH(
       morphRect.left,
       morphRect.top,
       morphRect.width * recede,
       morphRect.height * recede,
     );
-    final double shown = p.clamp(0.0, 1.0);
+    final double shown = pc;
+    final double km = ui.lerpDouble(s.width / _MenuMetrics.width, 1.0, pc)!;
 
     return Stack(
       children: <Widget>[
@@ -1113,32 +1080,6 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
           reduceTransparency: widget.reduceTransparency,
           child: Stack(
             children: <Widget>[
-              if ((p < 0.999 || _closing) && !_sourceGone)
-                Positioned.fromRect(
-                  rect: sourceRect,
-                  child: Glass(
-                    tint: _sourceTint,
-                    brightness: widget.brightness,
-                    reduceTransparency: widget.reduceTransparency,
-                    child: Opacity(
-                      opacity: (1 - shown),
-                      child: Center(
-                        child: Transform.scale(
-                          scale: ks,
-                          child: OverflowBox(
-                            maxWidth: s.width,
-                            maxHeight: s.height,
-                            child: SizedBox(
-                              width: s.width,
-                              height: s.height,
-                              child: _sourceContent,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
               _menuGlass(
                 menu: menu,
                 menuRect: menuRect,
@@ -1148,6 +1089,29 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
                 dark: dark,
                 shown: shown,
               ),
+              if (shown < 0.999 && !_sourceGone)
+                Positioned.fromRect(
+                  rect: menuRect,
+                  child: IgnorePointer(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(radius),
+                      child: Opacity(
+                        opacity: (1.0 - shown * 2.0).clamp(0.0, 1.0),
+                        child: Center(
+                          child: OverflowBox(
+                            maxWidth: s.width,
+                            maxHeight: s.height,
+                            child: SizedBox(
+                              width: s.width,
+                              height: s.height,
+                              child: Center(child: _sourceContent),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
             ],
           ),
         ),

@@ -1559,14 +1559,14 @@ class _GlassTabBarState extends State<GlassTabBar>
     }
 
     // Morph style: only the tab platter capsule grows vertically into the menu
-    // panel. When a separate search/chat circle is present, it stays outside
-    // the morphing glass so it is never merged or pulled into the menu.
+    // panel. `tabBarCore` is never wrapped in Opacity (which broke Impeller's
+    // BackdropFilterLayer and caused dim/ghost icons on close), and the chat
+    // circle is never remounted (so it never flashes or reacts at all).
     return ListenableBuilder(
       listenable: _morph,
       builder: (BuildContext context, Widget? child) {
         final double progress = _morph.progress(barHeight, menuHeight);
         final double currentHeight = math.max(barHeight, _morph.height);
-        final double tabsOpacity = TabMenuMorph.tabsOpacity(progress);
         final double rowsOpacity = TabMenuMorph.rowsOpacity(progress);
         final double radius = ui.lerpDouble(barHeight / 2, 26.0, progress)!;
         final bool hasSearch = widget.search != null;
@@ -1587,66 +1587,46 @@ class _GlassTabBarState extends State<GlassTabBar>
                 clipBehavior: Clip.none,
                 alignment: Alignment.bottomCenter,
                 children: <Widget>[
-                  if (tabsOpacity > 0.001)
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      height: barHeight,
-                      child: IgnorePointer(
-                        ignoring: _menuOpen,
-                        child: Opacity(opacity: tabsOpacity, child: child!),
-                      ),
-                    ),
                   Positioned(
-                    left: rtl ? null : 0,
-                    right: rtl ? 0 : null,
+                    left: 0,
+                    right: 0,
                     bottom: 0,
-                    width: currentWidth,
-                    height: currentHeight,
-                    child: Glass(
-                      radius: radius,
-                      brightness: widget.brightness,
-                      reduceTransparency: widget.reduceTransparency,
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(radius),
-                        child: OverflowBox(
-                          alignment: Alignment.bottomCenter,
-                          minHeight: menuHeight,
-                          maxHeight: menuHeight,
-                          child: SizedBox(
-                            height: menuHeight,
-                            child: rowsOpacity > 0.001
-                                ? IgnorePointer(
-                                    ignoring: !_menuOpen,
-                                    child: Opacity(
-                                      opacity: rowsOpacity,
-                                      child: buildRows(),
-                                    ),
-                                  )
-                                : const SizedBox.shrink(),
-                          ),
-                        ),
-                      ),
+                    height: barHeight,
+                    child: IgnorePointer(
+                      ignoring: _menuOpen,
+                      child: child!,
                     ),
                   ),
-                  if (hasSearch)
+                  if (progress > 0.001)
                     Positioned(
-                      left: rtl ? 0 : null,
-                      right: rtl ? null : 0,
+                      left: rtl ? null : 0,
+                      right: rtl ? 0 : null,
                       bottom: 0,
-                      width: barHeight,
-                      height: barHeight,
+                      width: currentWidth,
+                      height: currentHeight,
                       child: Glass(
-                        brightness: widget.brightness,
+                        radius: radius,
+                        brightness:
+                            _contentDark ? Brightness.dark : Brightness.light,
                         reduceTransparency: widget.reduceTransparency,
-                        child: Center(
-                          child: IconTheme.merge(
-                            data: IconThemeData(
-                              color: widget.search!.unselectedColor ?? normal,
-                              size: 24,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(radius),
+                          child: OverflowBox(
+                            alignment: Alignment.bottomCenter,
+                            minHeight: menuHeight,
+                            maxHeight: menuHeight,
+                            child: SizedBox(
+                              height: menuHeight,
+                              child: rowsOpacity > 0.001
+                                  ? IgnorePointer(
+                                      ignoring: !_menuOpen,
+                                      child: Opacity(
+                                        opacity: rowsOpacity,
+                                        child: buildRows(),
+                                      ),
+                                    )
+                                  : const SizedBox.shrink(),
                             ),
-                            child: widget.search!.icon,
                           ),
                         ),
                       ),
