@@ -21,9 +21,11 @@ class GlassMenuItem {
   const GlassMenuItem({
     required String this.label,
     this.icon,
+    this.leading,
     this.onPressed,
     this.destructive = false,
     this.checked = false,
+    this.selected = false,
   }) : items = null,
        _divider = false;
 
@@ -31,9 +33,11 @@ class GlassMenuItem {
   const GlassMenuItem.divider()
     : label = null,
       icon = null,
+      leading = null,
       onPressed = null,
       destructive = false,
       checked = false,
+      selected = false,
       items = null,
       _divider = true;
 
@@ -41,7 +45,9 @@ class GlassMenuItem {
   const GlassMenuItem.submenu({
     required String this.label,
     this.icon,
+    this.leading,
     required List<GlassMenuItem> this.items,
+    this.selected = false,
   }) : onPressed = null,
        destructive = false,
        checked = false,
@@ -53,6 +59,11 @@ class GlassMenuItem {
   /// A symbol before the label, as UIKit's `image`.
   final IconData? icon;
 
+  /// A widget before the label in place of [icon], such as an app's own
+  /// icon. It is given the row's color and a 21pt icon size through an
+  /// [IconTheme]; when both are set, [leading] is drawn.
+  final Widget? leading;
+
   /// Called when the item is chosen (the menu closes); null disables it.
   final VoidCallback? onPressed;
 
@@ -62,6 +73,11 @@ class GlassMenuItem {
   /// Shows a checkmark before the item (UIKit's `state = .on`).
   final bool checked;
 
+  /// Whether the row is the current choice: the label is semibold and a
+  /// checkmark shows at the row's trailing edge, as in UIKit's menu attached
+  /// to a selected tab. Semantics report the row as selected.
+  final bool selected;
+
   /// A submenu's items.
   final List<GlassMenuItem>? items;
 
@@ -69,6 +85,98 @@ class GlassMenuItem {
 
   /// Whether this is a [GlassMenuItem.divider].
   bool get isDivider => _divider;
+}
+
+/// Reports whether a glass menu attached to a control (such as [GlassTabBar])
+/// is open, and lets the host close it (for example on back navigation or an
+/// outside tap).
+class GlassMenuController extends ChangeNotifier {
+  bool _isOpen = false;
+  VoidCallback? _close;
+
+  /// Whether the attached menu is currently open.
+  bool get isOpen => _isOpen;
+
+  /// Closes the attached menu if one is open.
+  void close() => _close?.call();
+
+  /// Attaches the menu's close callback (called by the host control).
+  void attach(VoidCallback close) => _close = close;
+
+  /// Detaches a previously attached close callback.
+  void detach(VoidCallback close) {
+    if (_close == close) {
+      _close = null;
+    }
+  }
+
+  /// Updates [isOpen] and notifies listeners if it changed.
+  void setOpen(bool open) {
+    if (_isOpen == open) {
+      return;
+    }
+    _isOpen = open;
+    notifyListeners();
+  }
+}
+
+/// A live handle to an open glass menu presented with [showGlassMenu].
+class GlassMenuHandle {
+  GlassMenuHandle._(this._key);
+
+  final GlobalKey<_GlassMenuOverlayState> _key;
+
+  /// Updates the menu highlight for a dragged pointer at global [position].
+  void moveTo(Offset position) => _key.currentState?.track(position);
+
+  /// Finishes a drag at global [position], choosing the hovered row if any.
+  void release(Offset position) => _key.currentState?.release(position);
+
+  /// Closes the menu with its morph back to the source.
+  void close() => _key.currentState?.close();
+
+  /// Cancels a press-to-open gesture before the menu finishes opening.
+  void cancelPress() => _key.currentState?.cancelPress();
+}
+
+/// Opens [items] in a glass menu that grows out of [source] (global rect, or
+/// the widget at [context] when null) with UIKit's liquid morph.
+GlassMenuHandle showGlassMenu({
+  required BuildContext context,
+  required List<GlassMenuItem> items,
+  required Widget sourceContent,
+  required VoidCallback onClosed,
+  VoidCallback? onClosing,
+  Widget? preview,
+  bool pressing = false,
+  Rect? source,
+  bool fromEnd = false,
+  Offset? closeTo,
+  int tiles = 0,
+  Brightness? brightness,
+  bool reduceTransparency = false,
+  bool reduceMotion = false,
+  TextStyle? menuTextStyle,
+}) {
+  return GlassMenuHandle._(
+    _showGlassMenu(
+      context: context,
+      items: items,
+      sourceContent: sourceContent,
+      onClosed: onClosed,
+      onClosing: onClosing,
+      preview: preview,
+      pressing: pressing,
+      source: source,
+      fromEnd: fromEnd,
+      closeTo: closeTo,
+      tiles: tiles,
+      brightness: brightness,
+      reduceTransparency: reduceTransparency,
+      reduceMotion: reduceMotion,
+      menuTextStyle: menuTextStyle,
+    ),
+  );
 }
 
 /// UIKit's menu metrics (iOS 26.5): a 250pt platter of large regular glass
@@ -275,12 +383,17 @@ GlobalKey<_GlassMenuOverlayState> _showGlassMenu({
   required List<GlassMenuItem> items,
   required Widget sourceContent,
   required VoidCallback onClosed,
+  VoidCallback? onClosing,
   Widget? preview,
   bool pressing = false,
   Rect? source,
   bool fromEnd = false,
   Offset? closeTo,
   int tiles = 0,
+  Brightness? brightness,
+  bool reduceTransparency = false,
+  bool reduceMotion = false,
+  TextStyle? menuTextStyle,
 }) {
   final OverlayState overlay = Overlay.of(context, rootOverlay: true);
   final RenderBox overlayBox = overlay.context.findRenderObject()! as RenderBox;
@@ -313,6 +426,11 @@ GlobalKey<_GlassMenuOverlayState> _showGlassMenu({
       fromEnd: fromEnd,
       closeTo: closeLocal,
       tiles: tiles,
+      brightness: brightness,
+      reduceTransparency: reduceTransparency,
+      reduceMotion: reduceMotion,
+      menuTextStyle: menuTextStyle,
+      onClosing: onClosing,
       preview: preview == null
           ? null
           : InheritedTheme.captureAll(context, preview, to: overlay.context),
@@ -335,11 +453,16 @@ class _GlassMenuOverlay extends StatefulWidget {
     required this.items,
     required this.sourceContent,
     required this.onClosed,
+    this.onClosing,
     this.preview,
     this.pressing = false,
     this.fromEnd = false,
     this.closeTo,
     this.tiles = 0,
+    this.brightness,
+    this.reduceTransparency = false,
+    this.reduceMotion = false,
+    this.menuTextStyle,
   });
 
   final Rect source;
@@ -358,6 +481,23 @@ class _GlassMenuOverlay extends StatefulWidget {
   final List<GlassMenuItem> items;
   final Widget sourceContent;
   final VoidCallback onClosed;
+
+  /// Called as soon as the menu starts closing, before its morph back
+  /// finishes (the bar restores its capsule while the menu shrinks into it).
+  final VoidCallback? onClosing;
+
+  /// Forces the light or the dark appearance of the menu's glass, icons and
+  /// text. Null follows the platform brightness.
+  final Brightness? brightness;
+
+  /// Whether the menu's glass uses Reduce Transparency.
+  final bool reduceTransparency;
+
+  /// Whether the menu opens and closes without the morph animation.
+  final bool reduceMotion;
+
+  /// The style of the menu rows' labels; null uses Liquidum's 17pt regular.
+  final TextStyle? menuTextStyle;
 
   /// A context menu's view, drawn lifted over the dimmed screen (the menu
   /// grows out of its center and no source glass is drawn); null for a
@@ -541,12 +681,17 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
     }
     _from = _pressed();
     _pressing = false;
-    _progress
-      ..configure(_ContextMetrics.openResponse, _ContextMetrics.damping)
-      ..target = 1;
-    _dim.target = 1;
+    if (widget.reduceMotion) {
+      _progress.snap(1);
+      _dim.snap(1);
+    } else {
+      _progress
+        ..configure(_ContextMetrics.openResponse, _ContextMetrics.damping)
+        ..target = 1;
+      _dim.target = 1;
+      _wake();
+    }
     setState(() {});
-    _wake();
   }
 
   /// The finger lifted or moved away before the menu opened: the view
@@ -556,15 +701,23 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
       return;
     }
     _closing = true;
-    _press
-      ..configure(_ContextMetrics.closeResponse, _ContextMetrics.damping)
-      ..target = 0;
+    widget.onClosing?.call();
+    if (widget.reduceMotion) {
+      _press.snap(0);
+    } else {
+      _press
+        ..configure(_ContextMetrics.closeResponse, _ContextMetrics.damping)
+        ..target = 0;
+    }
     _wake();
   }
 
   /// That finger lifted at [position] after dragging: the row under it is
   /// chosen; off the menu, the menu stays open.
   void release(Offset position) {
+    if (_closing) {
+      return;
+    }
     final GlassMenuItem? row = _rowAt(position);
     _feed.up();
     setState(() => _highlight = null);
@@ -588,11 +741,16 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
         _progress.target = 1;
         _dim.target = 1;
       }
+    } else if (widget.reduceMotion) {
+      _progress.snap(1);
+      _narrow.snap(1);
     } else {
       _progress.target = 1;
       _narrow.target = 1;
     }
-    _ticker.start();
+    if (!widget.reduceMotion) {
+      _ticker.start();
+    }
   }
 
   // Where the menu goes: from the source's top corner down, or from its
@@ -638,6 +796,10 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
 
   void _start(Rect menu) {
     final Rect s = _src;
+    if (widget.reduceMotion) {
+      _y.snap(menu.center.dy);
+      return;
+    }
     final double gain = menu.height - s.height / 2;
     final double dir = menu.center.dy >= s.center.dy ? 1 : -1;
     _y
@@ -656,22 +818,32 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
         cancelPress();
         return;
       }
+      widget.onClosing?.call();
       widget.onClosed();
       return;
     }
     _closing = true;
+    widget.onClosing?.call();
     // An open submenu folds back as the menu morphs away.
     _subSpring.target = 0;
     if (_isContext) {
       // The view settles back into its place, the dim fades, the menu
       // shrinks back into the view's center.
       _from = widget.source;
-      _progress
-        ..configure(_ContextMetrics.closeResponse, _ContextMetrics.damping)
-        ..target = 0;
-      _dim
-        ..configure(_ContextMetrics.dimOutResponse, _ContextMetrics.dimDamping)
-        ..target = 0;
+      if (widget.reduceMotion) {
+        _progress.snap(0);
+        _dim.snap(0);
+      } else {
+        _progress
+          ..configure(_ContextMetrics.closeResponse, _ContextMetrics.damping)
+          ..target = 0;
+        _dim
+          ..configure(
+            _ContextMetrics.dimOutResponse,
+            _ContextMetrics.dimDamping,
+          )
+          ..target = 0;
+      }
       _wake();
       return;
     }
@@ -680,6 +852,14 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
       _sourceGone = true;
     }
     final Rect s = _src;
+    if (widget.reduceMotion) {
+      _progress.snap(0);
+      _narrow.snap(0);
+      _y.snap(s.center.dy);
+      _subSpring.snap(0);
+      _wake();
+      return;
+    }
     final double loss = menu.height - s.height / 2;
     final double dir = menu.center.dy >= s.center.dy ? 1 : -1;
     _progress
@@ -767,14 +947,26 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
       _sub = item;
       _highlight = null;
     });
-    _subSpring.target = 1;
-    _wake();
+    if (widget.reduceMotion) {
+      _subSpring.snap(1);
+    } else {
+      _subSpring.target = 1;
+      _wake();
+    }
   }
 
   void _closeSub() {
-    setState(() => _highlight = null);
-    _subSpring.target = 0;
-    _wake();
+    if (widget.reduceMotion) {
+      _subSpring.snap(0);
+      setState(() {
+        _highlight = null;
+        _sub = null;
+      });
+    } else {
+      setState(() => _highlight = null);
+      _subSpring.target = 0;
+      _wake();
+    }
   }
 
   @override
@@ -809,7 +1001,8 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
     final Rect s = _src;
     final Rect o = _origin;
     final double p = _progress.value;
-    final bool dark = media.platformBrightness == Brightness.dark;
+    final bool dark =
+        (widget.brightness ?? media.platformBrightness) == Brightness.dark;
 
     // The source: shrinks to a quarter, a quarter of the way to the
     // menu's center, its capsule narrowing to a circle.
@@ -867,13 +1060,15 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
         ),
         GlassGroup(
           spacing: _MorphSprings.spacing,
-          brightness: media.platformBrightness,
+          brightness: widget.brightness ?? media.platformBrightness,
+          reduceTransparency: widget.reduceTransparency,
           child: Stack(
             children: <Widget>[
               if ((p < 0.999 || _closing) && !_sourceGone)
                 Positioned.fromRect(
                   rect: sourceRect,
                   child: Glass(
+                    reduceTransparency: widget.reduceTransparency,
                     child: Opacity(
                       opacity: (1 - shown),
                       child: Center(
@@ -957,7 +1152,8 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
   // (from 0.4 of the view, a capsule), and the view, lifted, over both.
   Widget _buildContext(MediaQueryData media) {
     final Rect s = widget.source;
-    final bool dark = media.platformBrightness == Brightness.dark;
+    final bool dark =
+        (widget.brightness ?? media.platformBrightness) == Brightness.dark;
     if (_menu == null && !_pressing && !_closing) {
       _groups = _MenuMetrics.groups(widget.items);
       _placeContext(media.size, media.padding, _MenuMetrics.height(_groups));
@@ -1019,7 +1215,8 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
       final double recede = 1 - 0.03 * q;
       children.add(
         GlassGroup(
-          brightness: media.platformBrightness,
+          brightness: widget.brightness ?? media.platformBrightness,
+          reduceTransparency: widget.reduceTransparency,
           child: Stack(
             children: <Widget>[
               _menuGlass(
@@ -1083,7 +1280,8 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
       child: Glass._fed(
         _feed,
         radius: radius,
-        brightness: null,
+        brightness: widget.brightness,
+        reduceTransparency: widget.reduceTransparency,
         interactive: !_closing,
         child: ClipRRect(
           borderRadius: BorderRadius.circular(radius),
@@ -1110,6 +1308,7 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
                                 groups: _groups,
                                 tiles: _tiles,
                                 dark: dark,
+                                textStyle: widget.menuTextStyle,
                                 hidden: _sub,
                                 highlight: null,
                                 onHighlight: (_) {},
@@ -1124,6 +1323,7 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
                             groups: _groups,
                             tiles: _tiles,
                             dark: dark,
+                            textStyle: widget.menuTextStyle,
                             highlight: _highlight,
                             onHighlight: (GlassMenuItem? item) =>
                                 setState(() => _highlight = item),
@@ -1167,7 +1367,8 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
       rect.shortestSide / 2,
     );
     final bool icons = groups.any(
-      (List<GlassMenuItem> g) => g.any((GlassMenuItem i) => i.icon != null),
+      (List<GlassMenuItem> g) =>
+          g.any((GlassMenuItem i) => i.icon != null || i.leading != null),
     );
     final Color color = dark
         ? const Color(0xF5FFFFFF)
@@ -1179,7 +1380,8 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
       rect: rect,
       child: Glass._overlay(
         radius: radius,
-        brightness: media.platformBrightness,
+        brightness: widget.brightness ?? media.platformBrightness,
+        reduceTransparency: widget.reduceTransparency,
         child: ClipRRect(
           borderRadius: BorderRadius.circular(radius),
           child: OverflowBox(
@@ -1213,13 +1415,18 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
                                   item.label ?? '',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 17,
-                                    fontWeight: FontWeight.w600,
-                                    letterSpacing: -0.43,
-                                    color: color,
-                                    decoration: TextDecoration.none,
-                                  ),
+                                  style:
+                                      (widget.menuTextStyle ??
+                                              const TextStyle(
+                                                fontSize: 17,
+                                                fontWeight: FontWeight.w400,
+                                                letterSpacing: -0.43,
+                                              ))
+                                          .copyWith(
+                                            fontWeight: FontWeight.w600,
+                                            color: color,
+                                            decoration: TextDecoration.none,
+                                          ),
                                 ),
                               ),
                             ),
@@ -1251,6 +1458,7 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
                     _GlassMenuList(
                       groups: groups,
                       dark: dark,
+                      textStyle: widget.menuTextStyle,
                       highlight: _highlight,
                       onHighlight: (GlassMenuItem? i) =>
                           setState(() => _highlight = i),
@@ -1293,6 +1501,7 @@ class _GlassMenuList extends StatelessWidget {
     required this.groups,
     this.tiles = const <GlassMenuItem>[],
     required this.dark,
+    this.textStyle,
     this.hidden,
     required this.highlight,
     required this.onHighlight,
@@ -1304,6 +1513,7 @@ class _GlassMenuList extends StatelessWidget {
   /// Items shown as tiles across the top (an edit menu's Cut, Copy, Paste).
   final List<GlassMenuItem> tiles;
   final bool dark;
+  final TextStyle? textStyle;
 
   /// A row left blank: the one an open submenu covers.
   final GlassMenuItem? hidden;
@@ -1314,7 +1524,8 @@ class _GlassMenuList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool icons = groups.any(
-      (List<GlassMenuItem> g) => g.any((GlassMenuItem i) => i.icon != null),
+      (List<GlassMenuItem> g) =>
+          g.any((GlassMenuItem i) => i.icon != null || i.leading != null),
     );
     final bool checks = groups.any(
       (List<GlassMenuItem> g) => g.any((GlassMenuItem i) => i.checked),
@@ -1392,6 +1603,7 @@ class _GlassMenuList extends StatelessWidget {
             icons: icons,
             checks: checks,
             dark: dark,
+            textStyle: textStyle,
             highlighted: identical(item, highlight),
             onHighlight: onHighlight,
             onChoose: onChoose,
@@ -1409,6 +1621,7 @@ class _GlassMenuRow extends StatelessWidget {
     required this.icons,
     required this.checks,
     required this.dark,
+    this.textStyle,
     required this.highlighted,
     required this.onHighlight,
     required this.onChoose,
@@ -1418,6 +1631,7 @@ class _GlassMenuRow extends StatelessWidget {
   final bool icons;
   final bool checks;
   final bool dark;
+  final TextStyle? textStyle;
   final bool highlighted;
   final ValueChanged<GlassMenuItem?> onHighlight;
   final ValueChanged<GlassMenuItem> onChoose;
@@ -1442,13 +1656,20 @@ class _GlassMenuRow extends StatelessWidget {
         : checks
         ? _MenuMetrics.iconCenter - 11
         : _MenuMetrics.label;
-    final TextStyle style = TextStyle(
-      fontSize: 17,
-      fontWeight: FontWeight.w400,
-      letterSpacing: -0.43,
-      color: color,
-      decoration: TextDecoration.none,
-    );
+    final TextStyle style =
+        (textStyle ??
+                const TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w400,
+                  letterSpacing: -0.43,
+                ))
+            .copyWith(
+              fontWeight: item.selected
+                  ? FontWeight.w600
+                  : (textStyle?.fontWeight ?? FontWeight.w400),
+              color: color,
+              decoration: TextDecoration.none,
+            );
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTapDown: enabled ? (_) => onHighlight(item) : null,
@@ -1458,7 +1679,7 @@ class _GlassMenuRow extends StatelessWidget {
       child: Semantics(
         button: true,
         enabled: enabled,
-        selected: item.checked,
+        selected: item.checked || item.selected,
         label: item.label,
         child: SizedBox(
           height: _MenuMetrics.row,
@@ -1492,17 +1713,24 @@ class _GlassMenuRow extends StatelessWidget {
                     ),
                   ),
                 ),
-              if (item.icon != null)
+              if (item.icon != null || item.leading != null)
                 Positioned(
                   left: iconCenter - 12,
                   width: 24,
                   top: 0,
                   bottom: 0,
-                  child: Center(child: Icon(item.icon, size: 21, color: color)),
+                  child: Center(
+                    child: item.icon != null
+                        ? Icon(item.icon, size: 21, color: color)
+                        : IconTheme.merge(
+                            data: IconThemeData(color: color, size: 21),
+                            child: item.leading!,
+                          ),
+                  ),
                 ),
               Positioned(
                 left: labelStart,
-                right: _MenuMetrics.labelEnd,
+                right: item.selected ? 48 : _MenuMetrics.labelEnd,
                 top: 0,
                 bottom: 0,
                 child: Align(
@@ -1515,6 +1743,18 @@ class _GlassMenuRow extends StatelessWidget {
                   ),
                 ),
               ),
+              if (item.selected)
+                Positioned(
+                  right: _MenuMetrics.labelEnd,
+                  top: 0,
+                  bottom: 0,
+                  child: Center(
+                    child: CustomPaint(
+                      size: const Size(13.33, 12.33),
+                      painter: _MenuGlyphPainter(_MenuGlyph.check, color),
+                    ),
+                  ),
+                ),
               if (item.items != null)
                 Positioned(
                   left: _MenuMetrics.chevron,
@@ -1570,6 +1810,7 @@ class _GlassMenuTile extends StatelessWidget {
       child: Semantics(
         button: true,
         enabled: enabled,
+        selected: item.checked || item.selected,
         label: item.label,
         child: Stack(
           children: <Widget>[
@@ -1584,13 +1825,20 @@ class _GlassMenuTile extends StatelessWidget {
                   ),
                 ),
               ),
-            if (item.icon != null)
+            if (item.icon != null || item.leading != null)
               Positioned(
                 left: 0,
                 right: 0,
                 top: _MenuMetrics.tileIcon - 12,
                 height: 24,
-                child: Center(child: Icon(item.icon, size: 21, color: color)),
+                child: Center(
+                  child: item.icon != null
+                      ? Icon(item.icon, size: 21, color: color)
+                      : IconTheme.merge(
+                          data: IconThemeData(color: color, size: 21),
+                          child: item.leading!,
+                        ),
+                ),
               ),
             Positioned(
               left: 2,

@@ -76,6 +76,7 @@ class Glass extends StatefulWidget {
     this.brightness,
     this.visible = true,
     this.interactive = false,
+    this.reduceTransparency = false,
     this.child,
   }) : _material = null,
        _feed = null,
@@ -95,6 +96,7 @@ class Glass extends StatefulWidget {
        tint = null,
        brightness = null,
        visible = true,
+       reduceTransparency = false,
        _material = null,
        _feed = null,
        _fixedFace = true,
@@ -113,6 +115,7 @@ class Glass extends StatefulWidget {
        tint = null,
        brightness = null,
        visible = true,
+       reduceTransparency = false,
        interactive = false,
        _material = null,
        _feed = null,
@@ -131,6 +134,7 @@ class Glass extends StatefulWidget {
   }) : radius = null,
        brightness = null,
        visible = true,
+       reduceTransparency = false,
        _feed = null,
        _fixedFace = false,
        _bottomRadius = null,
@@ -145,6 +149,7 @@ class Glass extends StatefulWidget {
     required this.radius,
     required this.brightness,
     required this.interactive,
+    this.reduceTransparency = false,
     required this.child,
   }) : style = GlassStyle.regular,
        tint = null,
@@ -162,6 +167,7 @@ class Glass extends StatefulWidget {
     required this.radius,
     this.brightness,
     this.interactive = false,
+    this.reduceTransparency = false,
     required this.child,
   }) : style = GlassStyle.regular,
        tint = null,
@@ -181,6 +187,7 @@ class Glass extends StatefulWidget {
       tint = null,
       brightness = null,
       visible = true,
+      reduceTransparency = false,
       interactive = false,
       _material = null,
       _feed = null,
@@ -224,6 +231,12 @@ class Glass extends StatefulWidget {
   /// glows fully; longer glass swells less and glows more faintly the
   /// taller it is (4pt and a fifth from 160pt).
   final bool interactive;
+
+  /// Whether the glass draws with Reduce Transparency (UIKit's
+  /// `UIAccessibilityIsReduceTransparencyEnabled`): the face turns nearly
+  /// opaque and stops refracting what is behind it. Defaults to false; the
+  /// bar can also follow the platform setting itself.
+  final bool reduceTransparency;
 
   final _GlassMaterial? _material;
   final _GlassPressFeed? _feed;
@@ -323,7 +336,9 @@ class _GlassState extends State<Glass> with TickerProviderStateMixin {
     _appearance
       ..adaptive = forced == null
       ..fixed = widget._fixedFace
-      ..system = forced ?? MediaQuery.platformBrightnessOf(context);
+      ..system = forced ?? MediaQuery.platformBrightnessOf(context)
+      ..contrast = MediaQuery.highContrastOf(context)
+      ..reduceTransparency = widget.reduceTransparency;
     _dark.value = _appearance.isDark;
     _wake();
   }
@@ -537,6 +552,7 @@ class GlassGroup extends StatefulWidget {
     super.key,
     this.spacing = 0,
     this.brightness,
+    this.reduceTransparency = false,
     required this.child,
   });
 
@@ -547,6 +563,11 @@ class GlassGroup extends StatefulWidget {
   /// Forces the light or the dark appearance. By default small groups follow
   /// what is behind their glass, and large ones the system.
   final Brightness? brightness;
+
+  /// Whether the group's glass draws with Reduce Transparency: nearly opaque
+  /// faces and no refraction. Defaults to false; the bar can also follow the
+  /// platform setting itself.
+  final bool reduceTransparency;
 
   /// The widgets whose [Glass], at any depth, the group draws.
   final Widget child;
@@ -595,11 +616,16 @@ class _GlassGroupState extends State<GlassGroup>
 
   void _configure() {
     final Brightness? forced = widget.brightness;
+    final bool contrast = MediaQuery.highContrastOf(context);
     _appearance
       ..adaptive = forced == null
-      ..system = forced ?? MediaQuery.platformBrightnessOf(context);
-    _clearAppearance.system =
-        forced ?? MediaQuery.platformBrightnessOf(context);
+      ..system = forced ?? MediaQuery.platformBrightnessOf(context)
+      ..contrast = contrast
+      ..reduceTransparency = widget.reduceTransparency;
+    _clearAppearance
+      ..system = forced ?? MediaQuery.platformBrightnessOf(context)
+      ..contrast = contrast
+      ..reduceTransparency = widget.reduceTransparency;
     _hub.dark.value = _appearance.isDark;
     _hub.clearDark.value = _clearAppearance.isDark;
     _wake();
