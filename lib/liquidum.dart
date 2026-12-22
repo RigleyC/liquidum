@@ -31,6 +31,7 @@ export 'src/controls/switch.dart' show GlassSwitch;
 export 'src/glass_backdrop.dart' show GlassBackdrop, GlassBrightness;
 export 'src/tab_bar/decoration.dart' show GlassDecoration, GlassFill;
 export 'src/tab_bar/item.dart' show GlassTabItem, GlassTabWidgetBuilder;
+export 'src/tab_bar/motion.dart' show GlassTabBarMotion, GlassTabMenuStyle;
 export 'src/tab_bar/tab_bar.dart' show GlassTabBar;
 export 'src/tab_scaffold.dart'
     show GlassTab, GlassTabController, GlassTabScaffold;

@@ -25,9 +25,11 @@ import 'decoration.dart';
 import 'decoration_paint.dart';
 import 'item.dart';
 import 'minimize.dart';
+import 'motion.dart';
 import 'physics.dart';
 import 'style.dart';
 import 'tab_content.dart';
+import 'tab_menu_morph.dart';
 import 'tint.dart';
 
 /// An iOS 26 tab bar: a glass platter holding the tabs, and a lens that
@@ -68,6 +70,12 @@ class GlassTabBar extends StatefulWidget {
     this.indicator,
     this.lens,
     this.padding,
+    this.barHeight,
+    this.pillMaxWidth,
+    this.pillOverlap,
+    this.showPlatter = true,
+    this.flatTint = false,
+    this.motion = const GlassTabBarMotion(),
     this.showLabels = true,
     this.minimizedSize,
     this.search,
@@ -75,6 +83,7 @@ class GlassTabBar extends StatefulWidget {
     this.minimized = false,
     this.onExpand,
     this.reduceTransparency = false,
+    this.menuStyle = GlassTabMenuStyle.overlay,
     this.menuController,
     this.menuTextStyle,
     this.selecting = false,
@@ -172,6 +181,30 @@ class GlassTabBar extends StatefulWidget {
   /// The lens the selection lifts into still rises out of the bar as UIKit's
   /// does, 4pt past its top and bottom edges whatever the padding.
   final EdgeInsetsGeometry? padding;
+
+  /// Optional exact outer height of the tab bar row. When set, the resting
+  /// pill height is `barHeight - padding.vertical` instead of the fixed 54pt.
+  final double? barHeight;
+
+  /// Optional cap on the resting pill width (for example, 65pt on docked bars).
+  final double? pillMaxWidth;
+
+  /// Optional total horizontal overlap between adjacent pills.
+  final double? pillOverlap;
+
+  /// Whether to draw the glass platter behind the tabs. Turn off for docked
+  /// bars that show only icons, a flat resting pill, and the lifted lens.
+  final bool showPlatter;
+
+  /// Whether to draw selected and unselected icons in their exact passed
+  /// colors instead of blending them with the glass under them.
+  final bool flatTint;
+
+  /// Touch and spring motion configuration. Defaults match UIKit iOS 26.5.
+  final GlassTabBarMotion motion;
+
+  /// How a tab's submenu opens. Defaults to [GlassTabMenuStyle.overlay].
+  final GlassTabMenuStyle menuStyle;
 
   /// Whether tabs draw their [GlassTabItem.label] under the icon. When false,
   /// icons are centered vertically inside the bar and labels remain used for
@@ -298,6 +331,7 @@ class _GlassTabBarState extends State<GlassTabBar>
   late final GlassTabBarPhysics _physics = GlassTabBarPhysics(
     count: widget.items.length,
     selectedIndex: _slot(widget.selectedIndex),
+    motion: widget.motion,
   );
 
   // Tabs are laid out in slots from the left: in a right-to-left
@@ -347,20 +381,39 @@ class _GlassTabBarState extends State<GlassTabBar>
   final _Frame _frame = _Frame();
   int? _pointer;
 
-  // Per-tab menu state (morphing via showGlassMenu).
+  // Per-tab menu state (overlay via showGlassMenu, or in-bar morph/popover).
   static const Duration _dwellDuration = Duration(milliseconds: 300);
   static const double _dwellSlop = 8.0;
   static const double _dragSlop = 6.0;
+  static const double _menuRowHeight = 48.0;
+  static const double _menuPadding = 8.0;
+  static const double _menuPopoverGap = 10.0;
+  static const double _menuPopoverRadius = 26.0;
+  static const double _menuPopoverWidthFactor = 0.75;
+  static const double _menuPopoverMinWidth = 220.0;
+  static const double _menuPopoverMaxWidth = 320.0;
+  static const double _menuRowSlack = 24.0;
   GlassMenuHandle? _menuHandle;
+  final TabMenuMorph _morph = TabMenuMorph();
+  Ticker? _morphTicker;
+  Duration _lastMorphTick = Duration.zero;
   int? _menuTabIndex;
   bool _menuTracking = false;
   bool _menuOpen = false;
+  bool _menuPicked = false;
+  int _hoveredRow = -1;
+  final GlobalKey _menuPanelKey = GlobalKey();
+  late final AnimationController _popoverAnim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 240),
+  );
   Offset? _pressStart;
   bool _moved = false;
   Timer? _dwellTimer;
   int? _dwellTab;
   Offset? _dwellOrigin;
   final GlobalKey _barKey = GlobalKey();
+  double _lastFold = -1;
 
   // Selection-pill morph (0 = tabs, 1 = selectionContent pill).
   late final AnimationController _selectionAnim = AnimationController(
@@ -391,7 +444,11 @@ class _GlassTabBarState extends State<GlassTabBar>
     if (!(_physics.tick(now) | _appearance.tick(now) | _minimize.tick(now))) {
       _ticker.stop();
     }
-    if (_appearance.isDark != _contentDark) {
+    final double fold = _minimize.fade.value.clamp(0.0, 1.0);
+    final bool hasBuilder = widget.items.any((GlassTabItem i) => i.builder != null);
+    if (_appearance.isDark != _contentDark ||
+        (hasBuilder && (fold - _lastFold).abs() > 0.015)) {
+      _lastFold = fold;
       setState(() => _contentDark = _appearance.isDark);
     }
     _frame.notify();
@@ -476,6 +533,131 @@ class _GlassTabBarState extends State<GlassTabBar>
     });
   }
 
+  double get _effectiveRowHeight =>
+      widget.barHeight ??
+      GlassTabBar.heightWith(widget.padding);
+
+  bool get _isInlineMenu =>
+      widget.menuStyle == GlassTabMenuStyle.morph ||
+      widget.menuStyle == GlassTabMenuStyle.popover;
+
+  bool get _inlineMenuActive =>
+      _isInlineMenu && (_menuOpen || _morph.running || _popoverAnim.isAnimating || _popoverAnim.value > 0.001);
+
+  List<GlassMenuItem>? get _activeMenuItems {
+    final int? idx = _menuTabIndex;
+    if (idx == null || idx < 0 || idx >= widget.items.length) {
+      return null;
+    }
+    return widget.items[idx].menuItems;
+  }
+
+  double get _activeMenuHeight {
+    final List<GlassMenuItem>? items = _activeMenuItems;
+    if (items == null || items.isEmpty) {
+      return _effectiveRowHeight;
+    }
+    return math.max(
+      _effectiveRowHeight,
+      items.length * _menuRowHeight + _menuPadding * 2,
+    );
+  }
+
+  void _startMorphTicker() {
+    final bool reduceMotion =
+        MediaQuery.disableAnimationsOf(context) ||
+        View.of(context).platformDispatcher.accessibilityFeatures.reduceMotion;
+    if (reduceMotion) {
+      _morph.finish();
+      _stopMorphTicker();
+      setState(() {
+        if (!_menuOpen) {
+          _menuTabIndex = null;
+        }
+      });
+      return;
+    }
+    if (_morphTicker == null) {
+      _lastMorphTick = Duration.zero;
+      _morphTicker = createTicker(_onMorphTick)..start();
+    }
+    setState(() {});
+  }
+
+  void _onMorphTick(Duration elapsed) {
+    final double dt = _lastMorphTick == Duration.zero
+        ? 1.0 / 60.0
+        : (elapsed - _lastMorphTick).inMicroseconds / 1e6;
+    _lastMorphTick = elapsed;
+    final bool settled = _morph.step(dt);
+    if (settled) {
+      _stopMorphTicker();
+      if (!_menuOpen) {
+        setState(() => _menuTabIndex = null);
+      }
+    }
+  }
+
+  void _stopMorphTicker() {
+    _morphTicker?.stop();
+    _morphTicker?.dispose();
+    _morphTicker = null;
+    _lastMorphTick = Duration.zero;
+  }
+
+  int _inlineRowAt(Offset globalPosition) {
+    final List<GlassMenuItem>? items = _activeMenuItems;
+    if (items == null || items.isEmpty) {
+      return -1;
+    }
+    final RenderBox? box =
+        _menuPanelKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.attached) {
+      return -1;
+    }
+    final Offset local = box.globalToLocal(globalPosition);
+    if (local.dx < -_menuRowSlack ||
+        local.dx > box.size.width + _menuRowSlack) {
+      return -1;
+    }
+    final double y = local.dy - _menuPadding;
+    if (y < 0 || y >= items.length * _menuRowHeight) {
+      return -1;
+    }
+    return (y ~/ _menuRowHeight).clamp(0, items.length - 1);
+  }
+
+  void _trackInlineMenu(Offset globalPosition) {
+    final int row = _inlineRowAt(globalPosition);
+    if (row == _hoveredRow) {
+      return;
+    }
+    setState(() => _hoveredRow = row);
+    if (row >= 0) {
+      HapticFeedback.selectionClick();
+    }
+  }
+
+  void _releaseInlineMenu(Offset globalPosition) {
+    final int row = _inlineRowAt(globalPosition);
+    if (row >= 0) {
+      _pickInlineRow(row);
+    } else {
+      _closeMenu();
+    }
+  }
+
+  void _pickInlineRow(int row) {
+    final List<GlassMenuItem>? items = _activeMenuItems;
+    if (items == null || row < 0 || row >= items.length) {
+      return;
+    }
+    final GlassMenuItem item = items[row];
+    _menuPicked = true;
+    _closeMenu();
+    item.onPressed?.call();
+  }
+
   void _openMenu(int index, {required bool tracking}) {
     if (_menuOpen || !mounted) {
       return;
@@ -484,9 +666,47 @@ class _GlassTabBarState extends State<GlassTabBar>
     if (items == null || items.isEmpty) {
       return;
     }
+    // Release any lifted/pressed lens state and move selection to the menu tab,
+    // matching the old LoupeTabBar behaviour.
+    _physics.pointerCancel(time: _frameTime);
+    _physics.select(_slot(index));
+    _wake();
+
+    _menuOpen = true;
+    _menuPicked = false;
+    _menuTabIndex = index;
+    _menuTracking = tracking;
+    _hoveredRow = items.indexWhere((GlassMenuItem i) => i.selected);
+    widget.menuController?.setOpen(true);
+    HapticFeedback.selectionClick();
+
+    if (_isInlineMenu) {
+      final bool reduceMotion =
+          MediaQuery.disableAnimationsOf(context) ||
+          View.of(context).platformDispatcher.accessibilityFeatures.reduceMotion;
+      if (widget.menuStyle == GlassTabMenuStyle.popover) {
+        if (reduceMotion) {
+          _popoverAnim.value = 1.0;
+        } else {
+          _popoverAnim.animateTo(1.0, curve: Curves.easeOutBack);
+        }
+        setState(() {});
+      } else {
+        if (!_morph.running) {
+          _morph.rest(_effectiveRowHeight, notify: false);
+        }
+        _morph.open(_activeMenuHeight);
+        _startMorphTicker();
+      }
+      return;
+    }
+
     final RenderBox? barBox =
         _barKey.currentContext?.findRenderObject() as RenderBox?;
     if (barBox == null || !barBox.attached) {
+      _menuOpen = false;
+      _menuTabIndex = null;
+      widget.menuController?.setOpen(false);
       return;
     }
     final Rect barGlobal =
@@ -504,11 +724,6 @@ class _GlassTabBarState extends State<GlassTabBar>
             data: IconThemeData(color: color, size: 26),
             child: item.selectedIcon ?? item.icon,
           );
-    _menuOpen = true;
-    _menuTabIndex = index;
-    _menuTracking = tracking;
-    widget.menuController?.setOpen(true);
-    HapticFeedback.selectionClick();
     final bool reduceMotion =
         MediaQuery.disableAnimationsOf(context) ||
         View.of(context).platformDispatcher.accessibilityFeatures.reduceMotion;
@@ -533,6 +748,10 @@ class _GlassTabBarState extends State<GlassTabBar>
         if (!mounted) {
           return;
         }
+        if (!_menuPicked) {
+          _physics.select(_slot(widget.selectedIndex));
+          _wake();
+        }
         _menuOpen = false;
         _menuTracking = false;
         _menuTabIndex = null;
@@ -553,10 +772,50 @@ class _GlassTabBarState extends State<GlassTabBar>
 
   void _closeMenu() {
     _cancelDwell();
+    if (_isInlineMenu) {
+      if (!_menuOpen) {
+        return;
+      }
+      final bool picked = _menuPicked;
+      _menuOpen = false;
+      _menuTracking = false;
+      _hoveredRow = -1;
+      widget.menuController?.setOpen(false);
+      if (!picked && !_searchSelected) {
+        _physics.select(_slot(widget.selectedIndex));
+        _wake();
+      }
+      final bool reduceMotion =
+          MediaQuery.disableAnimationsOf(context) ||
+          View.of(context).platformDispatcher.accessibilityFeatures.reduceMotion;
+      if (widget.menuStyle == GlassTabMenuStyle.popover) {
+        if (reduceMotion) {
+          _popoverAnim.value = 0.0;
+          setState(() => _menuTabIndex = null);
+        } else {
+          _popoverAnim
+              .animateTo(0.0, curve: Curves.easeInCubic)
+              .whenComplete(() {
+                if (mounted && !_menuOpen) {
+                  setState(() => _menuTabIndex = null);
+                }
+              });
+          setState(() {});
+        }
+      } else {
+        _morph.close(_effectiveRowHeight);
+        _startMorphTicker();
+      }
+      return;
+    }
     final GlassMenuHandle? handle = _menuHandle;
     if (handle != null) {
       handle.close();
     } else if (_menuOpen) {
+      if (!_menuPicked && !_searchSelected) {
+        _physics.select(_slot(widget.selectedIndex));
+        _wake();
+      }
       _menuOpen = false;
       _menuTracking = false;
       _menuTabIndex = null;
@@ -575,7 +834,11 @@ class _GlassTabBarState extends State<GlassTabBar>
         _moved = false;
         if (_menuOpen) {
           _menuTracking = true;
-          _menuHandle?.moveTo(event.position);
+          if (_isInlineMenu) {
+            _trackInlineMenu(event.position);
+          } else {
+            _menuHandle?.moveTo(event.position);
+          }
           return;
         }
         final int slot = _physics.nearestTab(event.localPosition.dx);
@@ -600,7 +863,11 @@ class _GlassTabBarState extends State<GlassTabBar>
         }
         if (_menuOpen) {
           if (_menuTracking) {
-            _menuHandle?.moveTo(event.position);
+            if (_isInlineMenu) {
+              _trackInlineMenu(event.position);
+            } else {
+              _menuHandle?.moveTo(event.position);
+            }
           }
           return;
         }
@@ -620,9 +887,14 @@ class _GlassTabBarState extends State<GlassTabBar>
         _pointer = null;
         _cancelDwell();
         if (_menuOpen) {
+          _physics.pointerCancel(time: _timeOf(event));
           if (_menuTracking) {
             _menuTracking = false;
-            _menuHandle?.release(event.position);
+            if (_isInlineMenu) {
+              _releaseInlineMenu(event.position);
+            } else {
+              _menuHandle?.release(event.position);
+            }
           }
           return;
         }
@@ -658,6 +930,7 @@ class _GlassTabBarState extends State<GlassTabBar>
         _pointer = null;
         _cancelDwell();
         if (_menuOpen && _menuTracking) {
+          _physics.pointerCancel(time: _timeOf(event));
           _menuTracking = false;
           _closeMenu();
           return;
@@ -682,6 +955,7 @@ class _GlassTabBarState extends State<GlassTabBar>
       ..setSearch(_searchOpen, 0, animate: false);
     _searchFocus.addListener(_focusChanged);
     widget.menuController?.attach(_closeMenu);
+    _morph.rest(_effectiveRowHeight, notify: false);
     if (widget.selectionContent != null) {
       _lastSelectionContent = widget.selectionContent;
     }
@@ -743,6 +1017,7 @@ class _GlassTabBarState extends State<GlassTabBar>
   @override
   void didUpdateWidget(GlassTabBar oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _physics.motion = widget.motion;
     _configureAppearance();
     if (!_searchSelected) {
       final int selected = _slot(widget.selectedIndex);
@@ -800,6 +1075,9 @@ class _GlassTabBarState extends State<GlassTabBar>
   void dispose() {
     widget.menuController?.detach(_closeMenu);
     _cancelDwell();
+    _stopMorphTicker();
+    _morph.dispose();
+    _popoverAnim.dispose();
     _menuHandle?.close();
     _selectionAnim.dispose();
     _searchFocus.removeListener(_focusChanged);
@@ -872,6 +1150,7 @@ class _GlassTabBarState extends State<GlassTabBar>
     // Whether the platter is collapsed into the minimized bar's circle.
     final bool collapsed = widget.minimized || _searchOpen;
     final GlassTabBarDebugOptions debug = GlassTabBarDebug.of(context);
+    final double foldProgress = _minimize.fade.value.clamp(0.0, 1.0);
     Widget layer(GlassTabItem item, TabLayer layer) => debug.hideContent
         ? const SizedBox()
         : ExcludeSemantics(
@@ -881,13 +1160,14 @@ class _GlassTabBarState extends State<GlassTabBar>
               style: style,
               dark: _contentDark,
               showLabels: widget.showLabels,
-              fold: widget.minimized ? 1.0 : 0.0,
+              fold: foldProgress,
             ),
           );
-    final double barHeight = GlassTabBar.heightWith(
-      widget.padding,
-      accessory: widget.accessory != null,
-    );
+    final double barHeight =
+        (widget.barHeight ?? GlassTabBar.heightWith(widget.padding)) +
+        (widget.accessory != null
+            ? GlassTabBar.accessoryHeight + GlassTabBar.accessoryGap
+            : 0);
     final Widget tabBarCore = SizedBox(
       key: _barKey,
       height: barHeight,
@@ -907,6 +1187,11 @@ class _GlassTabBarState extends State<GlassTabBar>
         labelWidth: widget.showLabels ? _widestLabel(context, items, style) : 0,
         tints: <Color>[for (final GlassTabItem item in items) tintOf(item)],
         contrast: contrast,
+        flatTint: widget.flatTint,
+        showPlatter: widget.showPlatter,
+        barHeight: widget.barHeight,
+        pillMaxWidth: widget.pillMaxWidth,
+        pillOverlap: widget.pillOverlap,
         glass: (widget.glass ?? const GlassDecoration()).withColor(
           widget.glassColor,
         ),
@@ -1052,8 +1337,18 @@ class _GlassTabBarState extends State<GlassTabBar>
       ),
     );
     final Widget? pillContent = widget.selectionContent ?? _lastSelectionContent;
+    Widget built = tabBarCore;
+    if (_inlineMenuActive && _activeMenuItems != null) {
+      built = _buildInlineMenu(
+        context: context,
+        tabBarCore: tabBarCore,
+        barHeight: barHeight,
+        items: _activeMenuItems!,
+        normal: normal,
+      );
+    }
     if (pillContent == null) {
-      return tabBarCore;
+      return built;
     }
     return AnimatedBuilder(
       animation: _selectionAnim,
@@ -1072,7 +1367,7 @@ class _GlassTabBarState extends State<GlassTabBar>
               math.min(maxW, widget.selectionWidth ?? maxW),
               t,
             )!;
-            final double rowH = GlassTabBar.heightWith(widget.padding);
+            final double rowH = _effectiveRowHeight;
             return SizedBox(
               height: barHeight,
               child: Stack(
@@ -1103,6 +1398,197 @@ class _GlassTabBarState extends State<GlassTabBar>
                     ),
                   ),
                 ],
+              ),
+            );
+          },
+        );
+      },
+      child: built,
+    );
+  }
+
+  Widget _buildInlineMenu({
+    required BuildContext context,
+    required Widget tabBarCore,
+    required double barHeight,
+    required List<GlassMenuItem> items,
+    required Color normal,
+  }) {
+    final bool isPopover = widget.menuStyle == GlassTabMenuStyle.popover;
+    final double menuHeight = _activeMenuHeight;
+    final Color ink = _contentDark
+        ? const Color(0xFFFFFFFF)
+        : const Color(0xFF000000);
+    final Color highlightFill = ink.withValues(alpha: _contentDark ? 0.14 : 0.08);
+    final TextStyle rowStyle = (widget.menuTextStyle ??
+            const TextStyle(fontSize: 16, fontWeight: FontWeight.w400))
+        .copyWith(color: ink, decoration: TextDecoration.none);
+
+    Widget buildRows() => Padding(
+      key: _menuPanelKey,
+      padding: const EdgeInsets.symmetric(
+        horizontal: _menuPadding,
+        vertical: _menuPadding,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          for (var i = 0; i < items.length; i++)
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapDown: (_) => setState(() => _hoveredRow = i),
+              onTapUp: (_) => _pickInlineRow(i),
+              onTapCancel: () => setState(() => _hoveredRow = -1),
+              child: Semantics(
+                button: true,
+                selected: items[i].selected,
+                label: items[i].label ?? '',
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 110),
+                  height: _menuRowHeight,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: _hoveredRow == i ? highlightFill : null,
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      if (items[i].leading != null || items[i].icon != null)
+                        SizedBox(
+                          width: 28,
+                          child: Center(
+                            child: IconTheme.merge(
+                              data: IconThemeData(color: ink, size: 20),
+                              child: items[i].leading ??
+                                  Icon(items[i].icon, size: 20, color: ink),
+                            ),
+                          ),
+                        ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          items[i].label ?? '',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: rowStyle.copyWith(
+                            fontWeight: items[i].selected
+                                ? FontWeight.w600
+                                : rowStyle.fontWeight,
+                          ),
+                        ),
+                      ),
+                      if (items[i].selected)
+                        Icon(
+                          const IconData(0xe156, fontFamily: 'MaterialIcons'),
+                          size: 18,
+                          color: ink,
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+
+    if (isPopover) {
+      return LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints constraints) {
+          final double maxW = constraints.hasBoundedWidth
+              ? constraints.maxWidth
+              : 320;
+          final double popW = (maxW * _menuPopoverWidthFactor).clamp(
+            _menuPopoverMinWidth,
+            math.min(_menuPopoverMaxWidth, maxW),
+          );
+          final int slot = _slot((_menuTabIndex ?? 0).clamp(0, widget.items.length - 1));
+          final double slotCenter = widget.items.isNotEmpty
+              ? maxW * (slot + 0.5) / widget.items.length
+              : maxW / 2;
+          final double left = (slotCenter - popW / 2).clamp(0.0, math.max(0.0, maxW - popW));
+          return AnimatedBuilder(
+            animation: _popoverAnim,
+            builder: (BuildContext context, Widget? child) {
+              final double p = _popoverAnim.value.clamp(0.0, 1.15);
+              final double vis = _popoverAnim.value.clamp(0.0, 1.0);
+              return Stack(
+                clipBehavior: Clip.none,
+                children: <Widget>[
+                  child!,
+                  Positioned(
+                    left: left,
+                    bottom: barHeight + _menuPopoverGap,
+                    width: popW,
+                    child: Transform.scale(
+                      scale: ui.lerpDouble(0.84, 1.0, p)!,
+                      alignment: Alignment.bottomCenter,
+                      child: Glass(
+                        radius: _menuPopoverRadius,
+                        brightness: widget.brightness,
+                        reduceTransparency: widget.reduceTransparency,
+                        child: Opacity(opacity: vis, child: buildRows()),
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
+            child: tabBarCore,
+          );
+        },
+      );
+    }
+
+    // Morph style: the bar capsule itself grows vertically into the menu panel.
+    return ListenableBuilder(
+      listenable: _morph,
+      builder: (BuildContext context, Widget? child) {
+        final double progress = _morph.progress(barHeight, menuHeight);
+        final double currentHeight = math.max(barHeight, _morph.height);
+        final double tabsOpacity = TabMenuMorph.tabsOpacity(progress);
+        final double rowsOpacity = TabMenuMorph.rowsOpacity(progress);
+        final double radius = ui.lerpDouble(barHeight / 2, 26.0, progress)!;
+        return LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints constraints) {
+            final double maxW = constraints.hasBoundedWidth
+                ? constraints.maxWidth
+                : 320;
+            final double currentWidth = maxW * _morph.majorScale;
+            return Align(
+              alignment: Alignment.bottomCenter,
+              child: SizedBox(
+                width: currentWidth,
+                height: currentHeight,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  alignment: Alignment.bottomCenter,
+                  children: <Widget>[
+                    Glass(
+                      radius: radius,
+                      brightness: widget.brightness,
+                      reduceTransparency: widget.reduceTransparency,
+                      child: Stack(
+                        alignment: Alignment.bottomCenter,
+                        children: <Widget>[
+                          if (rowsOpacity > 0.001)
+                            IgnorePointer(
+                              ignoring: !_menuOpen,
+                              child: Opacity(
+                                opacity: rowsOpacity,
+                                child: buildRows(),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    if (tabsOpacity > 0.001)
+                      IgnorePointer(
+                        ignoring: _menuOpen,
+                        child: Opacity(opacity: tabsOpacity, child: child!),
+                      ),
+                  ],
+                ),
               ),
             );
           },
@@ -1218,6 +1704,11 @@ class _TabBarLayout extends MultiChildRenderObjectWidget {
     required this.onSearchPress,
     required this.hasField,
     required this.contrast,
+    this.flatTint = false,
+    this.showPlatter = true,
+    this.barHeight,
+    this.pillMaxWidth,
+    this.pillOverlap,
     required super.children,
   });
 
@@ -1226,6 +1717,11 @@ class _TabBarLayout extends MultiChildRenderObjectWidget {
   final ValueChanged<bool> onSearchPress;
   final bool hasField;
   final bool contrast;
+  final bool flatTint;
+  final bool showPlatter;
+  final double? barHeight;
+  final double? pillMaxWidth;
+  final double? pillOverlap;
   final int tabCount;
   final bool hasSearch;
   final bool hasAccessory;
@@ -1290,6 +1786,11 @@ class _TabBarLayout extends MultiChildRenderObjectWidget {
       onSearchPress: onSearchPress,
       hasField: hasField,
       contrast: contrast,
+      flatTint: flatTint,
+      showPlatter: showPlatter,
+      barHeight: barHeight,
+      pillMaxWidth: pillMaxWidth,
+      pillOverlap: pillOverlap,
     );
   }
 
@@ -1326,7 +1827,12 @@ class _TabBarLayout extends MultiChildRenderObjectWidget {
       ..onSearchExit = onSearchExit
       ..onSearchPress = onSearchPress
       ..hasField = hasField
-      ..contrast = contrast;
+      ..contrast = contrast
+      ..flatTint = flatTint
+      ..showPlatter = showPlatter
+      ..barHeight = barHeight
+      ..pillMaxWidth = pillMaxWidth
+      ..pillOverlap = pillOverlap;
   }
 }
 
@@ -1379,6 +1885,11 @@ class _RenderGlassTabBar extends RenderBox
     this.onSearchExit,
     this.onSearchPress,
     this._contrast = false,
+    this._flatTint = false,
+    this._showPlatter = true,
+    this._barHeight,
+    this._pillMaxWidth,
+    this._pillOverlap,
     this._hasField = false,
   }) : _count = tabCount,
        _minimize = minimize ?? GlassTabBarMinimize();
@@ -1447,6 +1958,51 @@ class _RenderGlassTabBar extends RenderBox
     if (value != _contrast) {
       _contrast = value;
       markNeedsPaint();
+    }
+  }
+
+  bool get flatTint => _flatTint;
+  bool _flatTint;
+  set flatTint(bool value) {
+    if (value != _flatTint) {
+      _flatTint = value;
+      markNeedsPaint();
+    }
+  }
+
+  bool get showPlatter => _showPlatter;
+  bool _showPlatter;
+  set showPlatter(bool value) {
+    if (value != _showPlatter) {
+      _showPlatter = value;
+      markNeedsPaint();
+    }
+  }
+
+  double? get barHeight => _barHeight;
+  double? _barHeight;
+  set barHeight(double? value) {
+    if (value != _barHeight) {
+      _barHeight = value;
+      markNeedsLayout();
+    }
+  }
+
+  double? get pillMaxWidth => _pillMaxWidth;
+  double? _pillMaxWidth;
+  set pillMaxWidth(double? value) {
+    if (value != _pillMaxWidth) {
+      _pillMaxWidth = value;
+      markNeedsLayout();
+    }
+  }
+
+  double? get pillOverlap => _pillOverlap;
+  double? _pillOverlap;
+  set pillOverlap(double? value) {
+    if (value != _pillOverlap) {
+      _pillOverlap = value;
+      markNeedsLayout();
     }
   }
 
@@ -1748,7 +2304,8 @@ class _RenderGlassTabBar extends RenderBox
   double get _barRowTop => _hasAccessory
       ? GlassTabBar.accessoryHeight + GlassTabBar.accessoryGap
       : 0;
-  double get _barRowHeight => GlassTabBarPhysics.tabHeight + _padding.vertical;
+  double get _barRowHeight =>
+      _barHeight ?? (GlassTabBarPhysics.tabHeight + _padding.vertical);
 
   // Where the physics' origin (the platter's top left at rest) sits in the
   // bar, and the search tab's circle.
@@ -1927,6 +2484,8 @@ class _RenderGlassTabBar extends RenderBox
       count,
       padding: _padding,
       search: _hasSearch,
+      pillMaxWidth: _pillMaxWidth,
+      pillOverlap: _pillOverlap,
     );
     final double width = _physics.pillWidth;
     final tight = BoxConstraints.tight(Size(width, _rowHeight));
@@ -2361,7 +2920,7 @@ class _RenderGlassTabBar extends RenderBox
         ..selected.set(
           _contentDark ? 0 : -0.5,
           _rowTop,
-          _contrast ? 1 : 0,
+          (_contrast || _flatTint) ? 1 : 0,
           _hasOriginal ? 1 : 0,
         )
         ..setTints(glassTint, restTint, lensTint)
@@ -2407,6 +2966,58 @@ class _RenderGlassTabBar extends RenderBox
     final double lifted = (4 * lift).clamp(0.0, 1.0);
     // The canvas between the passes' layers.
     Canvas canvas() => context.canvas;
+
+    // When showPlatter is false (docked style), skip the platter glass and
+    // frost completely: draw a flat resting indicator pill and bare tabs,
+    // raising Liquidum's glass lens only while the selection lifts.
+    if (!_showPlatter && !diagnostic) {
+      _clearFrost();
+      _barClip.layer = null;
+      _barPass.layer = null;
+      final Canvas c = context.canvas;
+      final double restAlpha = (1.0 - lift).clamp(0.0, 1.0);
+      if (restAlpha > 0.001 && selectionAlpha > 0) {
+        final Color pillFill = (_contentDark
+                ? const Color(0xFFFFFFFF)
+                : const Color(0xFF000000))
+            .withValues(alpha: 0.08 * restAlpha * selectionAlpha);
+        c.drawRRect(
+          lensShape,
+          Paint()..color = pillFill,
+        );
+      }
+      context.pushTransform(
+        needsCompositing,
+        offset + _platterOrigin,
+        _physics.platterTransform,
+        (PaintingContext ctx, Offset off) => _paintTabs(ctx, off),
+      );
+      if (lift > 0.01 && selectionAlpha > 0) {
+        final BackdropKey lensCapture = _shareBackdrop
+            ? _sharedCapture
+            : _lensOwnCapture;
+        _lensClip.layer = context.pushClipRect(
+          needsCompositing,
+          offset,
+          lens.inflate(2),
+          (PaintingContext context, Offset offset) {
+            final BackdropFilterLayer layer = (_lensPass.layer ??=
+                GlassPassLayer())
+              ..filter = passFilter(1)
+              ..backdropKey = lensCapture;
+            context.pushLayer(layer, _paintNothing, offset);
+          },
+          oldLayer: _lensClip.layer,
+        );
+      } else {
+        _lensClip.layer = null;
+        _lensPass.layer = null;
+      }
+      _inspectorClip.layer = null;
+      _inspectorPass.layer = null;
+      _paintExtras(context, offset, shapes);
+      return;
+    }
 
     // The glass's drop shadows go under it, into the backdrop it captures.
     if (!diagnostic) {

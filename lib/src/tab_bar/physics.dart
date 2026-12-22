@@ -5,6 +5,7 @@ import 'dart:ui';
 import 'package:flutter/rendering.dart' show EdgeInsets, Matrix4;
 
 import '../lens/lens_flex.dart';
+import 'motion.dart';
 import 'spring.dart';
 
 /// Everything that moves in a glass tab bar, advanced one frame at a time:
@@ -23,10 +24,16 @@ import 'spring.dart';
 /// exactly.
 class GlassTabBarPhysics {
   /// Physics for a bar of [count] tabs, with [selectedIndex] selected.
-  GlassTabBarPhysics({required int count, required int selectedIndex})
-    : assert(count > 0),
-      _count = count,
-      _selected = selectedIndex;
+  GlassTabBarPhysics({
+    required int count,
+    required int selectedIndex,
+    this.motion = const GlassTabBarMotion(),
+  }) : assert(count > 0),
+       _count = count,
+       _selected = selectedIndex;
+
+  /// Motion parameters (defaults match UIKit iOS 26.5 measurements).
+  GlassTabBarMotion motion;
 
   /// Called at the end of every [tick], for debugging and measurement.
   static void Function(GlassTabBarPhysics physics, double now)? debugOnTick;
@@ -53,6 +60,8 @@ class GlassTabBarPhysics {
 
   // Whether a search tab's circle stands beside the platter.
   bool _search = false;
+  double? _pillMaxWidth;
+  double? _pillOverlap;
   int _selected;
 
   /// The bar's size, as last laid out.
@@ -73,10 +82,13 @@ class GlassTabBarPhysics {
   /// Beside a search tab's circle, UIKit's bar fills its width from three
   /// tabs on, overlapping them by 20pt in all for three and 22pt for four
   /// (113.3pt and 85.5pt in 328pt).
-  double get pillWidth =>
-      ((_size.width - _padding.horizontal + _overlap(_count, search: _search)) /
-              _count)
-          .clamp(0, _size.width);
+  double get pillWidth {
+    final double overlap = _pillOverlap ?? _overlap(_count, search: _search);
+    final double raw =
+        ((_size.width - _padding.horizontal + overlap) / _count)
+            .clamp(0, _size.width);
+    return _pillMaxWidth == null ? raw : math.min(raw, _pillMaxWidth!);
+  }
 
   static double _overlap(int count, {bool search = false}) =>
       switch ((count, search)) {
@@ -143,12 +155,16 @@ class GlassTabBarPhysics {
     int count, {
     EdgeInsets padding = const EdgeInsets.all(inset),
     bool search = false,
+    double? pillMaxWidth,
+    double? pillOverlap,
   }) {
     final bool first = _size == Size.zero;
     _size = size;
     _padding = padding;
     _count = count;
     _search = search;
+    _pillMaxWidth = pillMaxWidth;
+    _pillOverlap = pillOverlap;
     _selected = _selected.clamp(0, count - 1);
     if (first || !isActive) {
       _anchor = _clampToBar(tabCenter(_selected));
@@ -202,9 +218,6 @@ class GlassTabBarPhysics {
   // the same way: k grows 2.77e-5 per point the finger has moved and
   // 8.2e-5 per point it is outside the platter; the drift is 1.075·k times
   // the platter's length along that axis.
-  static const double _stretchPerPoint = 2.77e-5;
-  static const double _stretchPerOutsidePoint = 8.2e-5;
-  static const double _driftPerStretch = 1.075;
   static const (double, double) _stretchFollow = (0.314, 1.0);
   final GlassSpring _stretchX = GlassSpring(
     response: 0.314,
@@ -474,11 +487,11 @@ class GlassTabBarPhysics {
         _anchorVelocity = 0;
         _history.clear();
         _offset
-          ..configure(_catchUp.$1, _catchUp.$2)
+          ..configure(motion.catchUpResponse, motion.catchUpDamping)
           ..value = x - _lensAnchor
           ..velocity = v
           ..target = 0;
-        _shadow.configure(_catchUp.$1, _catchUp.$2);
+        _shadow.configure(motion.catchUpResponse, motion.catchUpDamping);
         _logAnchor(t);
       case _Touch.move:
         if (_touch == null) {
@@ -497,7 +510,9 @@ class GlassTabBarPhysics {
           return;
         }
         final double held = _pressTime == null ? 1 : t - _pressTime!;
-        _hangUntil = held < lensHangTime ? t + lensHangTime : t;
+        _hangUntil = held < motion.lensHangTime
+            ? t + motion.lensHangTime
+            : t;
         _release();
         _logAnchor(t);
     }
@@ -506,11 +521,11 @@ class GlassTabBarPhysics {
   void _release() {
     final double x = lensX, v = _lensVelocity;
     _touch = null;
-    final bool catchingUp = _offset.value.abs() > 20;
     _anchor = tabCenter(_selected);
     _anchorVelocity = 0;
     _history.clear();
-    final (double r, double z) = catchingUp ? _catchUp : _settle;
+    final (double r, double z) =
+        (motion.catchUpResponse, motion.catchUpDamping);
     _offset
       ..configure(r, z)
       ..value = x - _anchor
@@ -620,7 +635,7 @@ class GlassTabBarPhysics {
     final (double sr, double sz) = down ? _swell : _unswell;
     _scale
       ..configure(sr, sz)
-      ..target = down && !reduceMotion ? pressedScale : 1;
+      ..target = down && !reduceMotion ? motion.pressedScale : 1;
     double kx = 0, ky = 0;
     if (down && !reduceMotion) {
       final Offset p = _touch!;
@@ -635,10 +650,12 @@ class GlassTabBarPhysics {
           : (p.dy < _size.height / 2 ? -1 : 1);
       kx =
           sideX *
-          (_stretchPerPoint * moved.dx.abs() + _stretchPerOutsidePoint * outX);
+          (motion.stretchPerPoint * moved.dx.abs() +
+              motion.stretchPerOutsidePoint * outX);
       ky =
           sideY *
-          (_stretchPerPoint * moved.dy.abs() + _stretchPerOutsidePoint * outY);
+          (motion.stretchPerPoint * moved.dy.abs() +
+              motion.stretchPerOutsidePoint * outY);
     }
     final (double kr, double kz) = down ? _stretchFollow : _unswell;
     _stretchX
@@ -685,7 +702,11 @@ class GlassTabBarPhysics {
         }
         s.step(h);
       }
-      _flex.kick(_shadowScreenVelocity, h, reduceMotion: reduceMotion);
+      _flex.kick(
+        _shadowScreenVelocity,
+        h,
+        reduceMotion: reduceMotion || motion.flexScale == 0,
+      );
     }
   }
 
@@ -701,7 +722,8 @@ class GlassTabBarPhysics {
         lv * (1 + kx) / (1 + ky) +
         l * kxv / (1 + ky) -
         l * (1 + kx) * kyv / ((1 + ky) * (1 + ky));
-    final double driftV = _driftPerStretch * _size.width * _stretchX.velocity;
+    final double driftV =
+        motion.driftPerStretch * _size.width * _stretchX.velocity;
     return driftV +
         _shadow.velocity * sx +
         (_shadow.value - _size.width / 2) * sxv;
@@ -743,8 +765,8 @@ class GlassTabBarPhysics {
 
   /// The platter's translation toward the finger.
   Offset get platterDrift => Offset(
-    _driftPerStretch * _stretchX.value * _size.width,
-    _driftPerStretch * _stretchY.value * _size.height,
+    motion.driftPerStretch * _stretchX.value * _size.width,
+    motion.driftPerStretch * _stretchY.value * _size.height,
   );
 
   /// Maps platter coordinates (the bar's layout) to where they are drawn.
@@ -784,10 +806,17 @@ class GlassTabBarPhysics {
   double get lift => _growth.value;
 
   /// The lens's flex scale (x, y) and drift, as drawn.
-  Size get flexScale => _flex.scale;
+  Size get flexScale {
+    final Size base = _flex.scale;
+    final double k = motion.flexScale;
+    if (k == 1.0) {
+      return base;
+    }
+    return Size(1 + (base.width - 1) * k, 1 + (base.height - 1) * k);
+  }
 
   /// The lens's flex drift, as drawn.
-  double get flexDrift => _flex.drift;
+  double get flexDrift => _flex.drift * motion.flexScale;
 
   /// The soft-body state that drives the flex.
   double get flex => _flex.state;
@@ -810,8 +839,9 @@ class GlassTabBarPhysics {
   double get glowSigma => glowBlur * platterScaleX;
 
   /// The glow's opacity.
-  double get glowAlpha =>
-      glowOpacity * press * (1 - _spread.value.clamp(0.0, 1.0) / 2);
+  double get glowAlpha => motion.glowEnabled
+      ? glowOpacity * press * (1 - _spread.value.clamp(0.0, 1.0) / 2)
+      : 0.0;
 
   /// The lens in platter coordinates: its bounds (the pill grown by the
   /// lift) with its flex scale, drifted by the flex.
@@ -820,13 +850,14 @@ class GlassTabBarPhysics {
     // 62pt bar; in a bar with more padding it rises out by as much,
     // growing further up and down.
     final double g = math.max(_growth.value, -0.25);
-    final double side = liftOutset * g;
-    final double up = (liftOutset - inset + _padding.top) * g;
-    final double down = (liftOutset - inset + _padding.bottom) * g;
+    final double side = motion.liftOutset * g;
+    final double up = (motion.liftOutset - inset + _padding.top) * g;
+    final double down = (motion.liftOutset - inset + _padding.bottom) * g;
+    final Size flex = flexScale;
     return Rect.fromCenter(
-      center: Offset(lensX + _flex.drift, tabMiddle + (down - up) / 2),
-      width: (pillWidth + 2 * side) * _flex.scale.width,
-      height: (pillHeight + up + down) * _flex.scale.height,
+      center: Offset(lensX + flexDrift, tabMiddle + (down - up) / 2),
+      width: (pillWidth + 2 * side) * flex.width,
+      height: (pillHeight + up + down) * flex.height,
     );
   }
 
