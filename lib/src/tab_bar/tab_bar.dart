@@ -393,6 +393,7 @@ class _GlassTabBarState extends State<GlassTabBar>
   static const double _menuPopoverMinWidth = 220.0;
   static const double _menuPopoverMaxWidth = 320.0;
   static const double _menuRowSlack = 24.0;
+  static const double _menuReach = 20.0;
   GlassMenuHandle? _menuHandle;
   final TabMenuMorph _morph = TabMenuMorph();
   Ticker? _morphTicker;
@@ -401,6 +402,7 @@ class _GlassTabBarState extends State<GlassTabBar>
   bool _menuTracking = false;
   bool _menuOpen = false;
   bool _menuPicked = false;
+  double? _menuOpenGlobalY;
   int _hoveredRow = -1;
   final GlobalKey _menuPanelKey = GlobalKey();
   late final AnimationController _popoverAnim = AnimationController(
@@ -529,7 +531,7 @@ class _GlassTabBarState extends State<GlassTabBar>
       if (!mounted || _pointer == null || _menuOpen || widget.minimized || widget.selecting) {
         return;
       }
-      _openMenu(index, tracking: true);
+      _openMenu(index, tracking: true, globalOrigin: global);
     });
   }
 
@@ -628,6 +630,12 @@ class _GlassTabBarState extends State<GlassTabBar>
   }
 
   void _trackInlineMenu(Offset globalPosition) {
+    if (_menuOpenGlobalY != null) {
+      if (_menuOpenGlobalY! - globalPosition.dy <= _menuReach / 2) {
+        return;
+      }
+      _menuOpenGlobalY = null;
+    }
     final int row = _inlineRowAt(globalPosition);
     if (row == _hoveredRow) {
       return;
@@ -639,6 +647,10 @@ class _GlassTabBarState extends State<GlassTabBar>
   }
 
   void _releaseInlineMenu(Offset globalPosition) {
+    if (_menuOpenGlobalY != null) {
+      _menuOpenGlobalY = null;
+      return;
+    }
     final int row = _inlineRowAt(globalPosition);
     if (row >= 0) {
       _pickInlineRow(row);
@@ -658,7 +670,11 @@ class _GlassTabBarState extends State<GlassTabBar>
     item.onPressed?.call();
   }
 
-  void _openMenu(int index, {required bool tracking}) {
+  void _openMenu(
+    int index, {
+    required bool tracking,
+    Offset? globalOrigin,
+  }) {
     if (_menuOpen || !mounted) {
       return;
     }
@@ -676,6 +692,7 @@ class _GlassTabBarState extends State<GlassTabBar>
     _menuPicked = false;
     _menuTabIndex = index;
     _menuTracking = tracking;
+    _menuOpenGlobalY = tracking ? globalOrigin?.dy : null;
     _hoveredRow = items.indexWhere((GlassMenuItem i) => i.selected);
     widget.menuController?.setOpen(true);
     HapticFeedback.selectionClick();
@@ -834,6 +851,7 @@ class _GlassTabBarState extends State<GlassTabBar>
         _moved = false;
         if (_menuOpen) {
           _menuTracking = true;
+          _menuOpenGlobalY = null;
           if (_isInlineMenu) {
             _trackInlineMenu(event.position);
           } else {
@@ -846,7 +864,7 @@ class _GlassTabBarState extends State<GlassTabBar>
         final List<GlassMenuItem>? menuItems = widget.items[index].menuItems;
         final bool hasMenu = menuItems != null && menuItems.isNotEmpty;
         if (hasMenu && index == widget.selectedIndex && !_searchSelected) {
-          _openMenu(index, tracking: true);
+          _openMenu(index, tracking: true, globalOrigin: event.position);
           return;
         }
         _physics.pointerDown(event.localPosition, time: _timeOf(event));
@@ -1540,7 +1558,9 @@ class _GlassTabBarState extends State<GlassTabBar>
       );
     }
 
-    // Morph style: the bar capsule itself grows vertically into the menu panel.
+    // Morph style: only the tab platter capsule grows vertically into the menu
+    // panel. When a separate search/chat circle is present, it stays outside
+    // the morphing glass so it is never merged or pulled into the menu.
     return ListenableBuilder(
       listenable: _morph,
       builder: (BuildContext context, Widget? child) {
@@ -1549,46 +1569,89 @@ class _GlassTabBarState extends State<GlassTabBar>
         final double tabsOpacity = TabMenuMorph.tabsOpacity(progress);
         final double rowsOpacity = TabMenuMorph.rowsOpacity(progress);
         final double radius = ui.lerpDouble(barHeight / 2, 26.0, progress)!;
+        final bool hasSearch = widget.search != null;
+        final bool rtl = Directionality.maybeOf(context) == TextDirection.rtl;
         return LayoutBuilder(
           builder: (BuildContext context, BoxConstraints constraints) {
             final double maxW = constraints.hasBoundedWidth
                 ? constraints.maxWidth
                 : 320;
-            final double currentWidth = maxW * _morph.majorScale;
-            return Align(
-              alignment: Alignment.bottomCenter,
-              child: SizedBox(
-                width: currentWidth,
-                height: currentHeight,
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  alignment: Alignment.bottomCenter,
-                  children: <Widget>[
-                    Glass(
-                      radius: radius,
-                      brightness: widget.brightness,
-                      reduceTransparency: widget.reduceTransparency,
-                      child: Stack(
-                        alignment: Alignment.bottomCenter,
-                        children: <Widget>[
-                          if (rowsOpacity > 0.001)
-                            IgnorePointer(
-                              ignoring: !_menuOpen,
-                              child: Opacity(
-                                opacity: rowsOpacity,
-                                child: buildRows(),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    if (tabsOpacity > 0.001)
-                      IgnorePointer(
+            final double platterW = hasSearch
+                ? math.max(maxW - barHeight - 8.0, 0)
+                : maxW;
+            final double currentWidth = platterW * _morph.majorScale;
+            return SizedBox(
+              width: maxW,
+              height: currentHeight,
+              child: Stack(
+                clipBehavior: Clip.none,
+                alignment: Alignment.bottomCenter,
+                children: <Widget>[
+                  if (tabsOpacity > 0.001)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      height: barHeight,
+                      child: IgnorePointer(
                         ignoring: _menuOpen,
                         child: Opacity(opacity: tabsOpacity, child: child!),
                       ),
-                  ],
-                ),
+                    ),
+                  Positioned(
+                    left: rtl ? null : 0,
+                    right: rtl ? 0 : null,
+                    bottom: 0,
+                    width: currentWidth,
+                    height: currentHeight,
+                    child: Glass(
+                      radius: radius,
+                      brightness: widget.brightness,
+                      reduceTransparency: widget.reduceTransparency,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(radius),
+                        child: OverflowBox(
+                          alignment: Alignment.bottomCenter,
+                          minHeight: menuHeight,
+                          maxHeight: menuHeight,
+                          child: SizedBox(
+                            height: menuHeight,
+                            child: rowsOpacity > 0.001
+                                ? IgnorePointer(
+                                    ignoring: !_menuOpen,
+                                    child: Opacity(
+                                      opacity: rowsOpacity,
+                                      child: buildRows(),
+                                    ),
+                                  )
+                                : const SizedBox.shrink(),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (hasSearch)
+                    Positioned(
+                      left: rtl ? 0 : null,
+                      right: rtl ? null : 0,
+                      bottom: 0,
+                      width: barHeight,
+                      height: barHeight,
+                      child: Glass(
+                        brightness: widget.brightness,
+                        reduceTransparency: widget.reduceTransparency,
+                        child: Center(
+                          child: IconTheme.merge(
+                            data: IconThemeData(
+                              color: widget.search!.unselectedColor ?? normal,
+                              size: 24,
+                            ),
+                            child: widget.search!.icon,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
             );
           },
@@ -2162,11 +2225,13 @@ class _RenderGlassTabBar extends RenderBox
     }
   }
 
-  // Each tab's content is laid out in a box of UIKit's 62pt bar, its pill
-  // 4pt in from its top and bottom; the padding moves it down by this much.
-  static const double _rowHeight =
+  // Each tab's content is laid out in a box of UIKit's 62pt bar (or the
+  // explicit [barHeight] when set), so icon-only bars stay centered exactly.
+  static const double _defaultRowHeight =
       GlassTabBarPhysics.tabHeight + 2 * GlassTabBarPhysics.inset;
-  double get _rowTop => _padding.top - GlassTabBarPhysics.inset;
+  double get _rowHeight => _barHeight ?? _defaultRowHeight;
+  double get _rowTop =>
+      _barHeight != null ? 0 : _padding.top - GlassTabBarPhysics.inset;
 
   /// For gradients' directional alignments.
   TextDirection get textDirection => _textDirection;
