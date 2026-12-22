@@ -2098,16 +2098,7 @@ class GlassMenuAnchor extends StatefulWidget {
 
 class _GlassMenuAnchorState extends State<GlassMenuAnchor> {
   GlobalKey<_GlassMenuOverlayState>? _menu;
-  int? _pointer;
-  Offset _downAt = Offset.zero;
-  bool _dragged = false;
-  // Whether the finger that opened the menu chooses where it lifts (after
-  // a long press, as UIKit's), or only after sliding.
-  bool _liftChooses = false;
-
-  // How far a finger must slide before lifting it chooses a row (or before
-  // it stops being a long press).
-  static const double _slop = 10;
+  bool _syncScheduled = false;
 
   Offset _toOverlay(Offset global) {
     final RenderObject? box = _menu?.currentContext?.findRenderObject();
@@ -2129,8 +2120,6 @@ class _GlassMenuAnchorState extends State<GlassMenuAnchor> {
       Offset.zero & box.size,
     );
   }
-
-  bool _syncScheduled = false;
 
   @override
   void didUpdateWidget(covariant GlassMenuAnchor oldWidget) {
@@ -2188,54 +2177,10 @@ class _GlassMenuAnchorState extends State<GlassMenuAnchor> {
     });
   }
 
-  void _down(PointerDownEvent event) {
-    if (_menu != null || widget.longPress || !widget.enabled) {
-      return;
-    }
-    _pointer = event.pointer;
-    _downAt = event.position;
-    _dragged = false;
-    _liftChooses = false;
-    _open();
-  }
-
-  void _move(PointerMoveEvent event) {
-    if (event.pointer != _pointer) {
-      return;
-    }
-    if ((event.position - _downAt).distance > _slop) {
-      _dragged = true;
-    }
-    if (_dragged || _liftChooses) {
-      _menu?.currentState?.track(_toOverlay(event.position));
-    }
-  }
-
-  void _up(PointerUpEvent event) {
-    if (event.pointer != _pointer) {
-      return;
-    }
-    _pointer = null;
-    if (_dragged || _liftChooses) {
-      _menu?.currentState?.release(_toOverlay(event.position));
-    }
-  }
-
-  void _cancel(PointerCancelEvent event) {
-    if (event.pointer == _pointer) {
-      _pointer = null;
-      _menu?.currentState?.track(Offset.infinite);
-    }
-  }
-
   void _longPressed(LongPressStartDetails details) {
     if (!widget.enabled) {
       return;
     }
-    _pointer = -1;
-    _downAt = details.globalPosition;
-    _dragged = false;
-    _liftChooses = true;
     _open();
     _menu?.currentState?.track(Offset.infinite);
   }
@@ -2247,10 +2192,15 @@ class _GlassMenuAnchorState extends State<GlassMenuAnchor> {
     final Widget raw = widget.builder != null
         ? widget.builder!(context, openCallback)
         : widget.child!;
-    Widget child = _GlassHiddenScope(
+    final Widget child = _GlassHiddenScope(
       hidden: open || _GlassHiddenScope.above(context),
       child: _Hidden(hidden: open, child: raw),
     );
+    // When a custom builder is supplied, it owns invoking [open] (avoiding
+    // competing tap handlers or double opens).
+    if (widget.builder != null) {
+      return child;
+    }
     if (widget.longPress) {
       // A long press wins over the child's tap; its moves and lift go to
       // the menu.
@@ -2269,7 +2219,6 @@ class _GlassMenuAnchorState extends State<GlassMenuAnchor> {
                       _menu?.currentState?.track(_toOverlay(d.globalPosition));
                     }
                     ..onLongPressEnd = (LongPressEndDetails d) {
-                      _pointer = null;
                       _menu?.currentState?.release(
                         _toOverlay(d.globalPosition),
                       );
@@ -2280,15 +2229,40 @@ class _GlassMenuAnchorState extends State<GlassMenuAnchor> {
         child: child,
       );
     }
-    child = Listener(
+    // Use the gesture arena instead of opening on pointer down: a tap opens
+    // on release, a scroll or slide-away cancels cleanly, and holding lets
+    // the finger drag onto a row and choose on lift.
+    return RawGestureDetector(
       behavior: HitTestBehavior.opaque,
-      onPointerDown: _down,
-      onPointerMove: _move,
-      onPointerUp: _up,
-      onPointerCancel: _cancel,
+      gestures: <Type, GestureRecognizerFactory>{
+        TapGestureRecognizer:
+            GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+              TapGestureRecognizer.new,
+              (TapGestureRecognizer r) {
+                r.onTap = widget.enabled ? _open : null;
+              },
+            ),
+        LongPressGestureRecognizer:
+            GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
+              () => LongPressGestureRecognizer(
+                duration: const Duration(milliseconds: 300),
+              ),
+              (LongPressGestureRecognizer r) {
+                r
+                  ..onLongPressStart = _longPressed
+                  ..onLongPressMoveUpdate = (LongPressMoveUpdateDetails d) {
+                    _menu?.currentState?.track(_toOverlay(d.globalPosition));
+                  }
+                  ..onLongPressEnd = (LongPressEndDetails d) {
+                    _menu?.currentState?.release(
+                      _toOverlay(d.globalPosition),
+                    );
+                  };
+              },
+            ),
+      },
       child: child,
     );
-    return child;
   }
 }
 
