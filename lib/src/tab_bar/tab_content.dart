@@ -48,6 +48,8 @@ class TabContent extends StatelessWidget {
     required this.layer,
     required this.style,
     required this.dark,
+    this.showLabels = true,
+    this.fold = 0,
   });
 
   final GlassTabItem item;
@@ -56,6 +58,12 @@ class TabContent extends StatelessWidget {
 
   /// Whether the bar is in its dark appearance, for dynamic colors.
   final bool dark;
+
+  /// Whether the tab label is drawn under the icon.
+  final bool showLabels;
+
+  /// Fold progress from 0 (expanded) to 1 (minimized into a circle).
+  final double fold;
 
   // UIKit's normal symbols over its plain light and dark glass, for when
   // the shader is not available to color them.
@@ -91,7 +99,7 @@ class TabContent extends StatelessWidget {
     final bool templateIcon = item.tintIcon && flat == null;
     final bool templateLabel = flat == null;
     final bool drawIcon = layer.original != templateIcon;
-    final bool drawLabel = layer.original != templateLabel;
+    final bool drawLabel = showLabels && (layer.original != templateLabel);
     final String? badge = layer.original ? item.badge : null;
 
     final Color color = GlassTabBarStyle.resolve(
@@ -102,9 +110,15 @@ class TabContent extends StatelessWidget {
           : flat ?? (dark ? _normalDark : _normalLight),
       dark: dark,
     );
+    final Widget resolvedIcon = item.builder != null
+        ? item.builder!(context, color, selected, fold)
+        : icon;
 
     return CustomMultiChildLayout(
-      delegate: _TabLayout(Directionality.of(context)),
+      delegate: _TabLayout(
+        Directionality.of(context),
+        centerIcon: !showLabels,
+      ),
       children: <Widget>[
         if (drawIcon || badge != null)
           LayoutId(
@@ -115,7 +129,7 @@ class TabContent extends StatelessWidget {
               unpainted: !drawIcon,
               child: IconTheme.merge(
                 data: IconThemeData(color: color, size: 26),
-                child: icon,
+                child: resolvedIcon,
               ),
             ),
           ),
@@ -195,9 +209,10 @@ class _RenderUnpainted extends RenderProxyBox {
 }
 
 class _TabLayout extends MultiChildLayoutDelegate {
-  _TabLayout(this.direction);
+  _TabLayout(this.direction, {this.centerIcon = false});
 
   final TextDirection direction;
+  final bool centerIcon;
 
   static const double _symbolCenter = 24;
   static const double _labelTop = 38.7;
@@ -209,11 +224,12 @@ class _TabLayout extends MultiChildLayoutDelegate {
   @override
   void performLayout(Size size) {
     final double center = size.width / 2;
+    final double iconCenter = centerIcon ? size.height / 2 : _symbolCenter;
     Rect? icon;
     if (hasChild(_Part.icon)) {
       final Size s = layoutChild(_Part.icon, BoxConstraints.loose(size));
       icon = Rect.fromCenter(
-        center: Offset(center, _symbolCenter),
+        center: Offset(center, iconCenter),
         width: s.width,
         height: s.height,
       );
@@ -247,7 +263,8 @@ class _TabLayout extends MultiChildLayoutDelegate {
 
   @override
   bool shouldRelayout(_TabLayout oldDelegate) =>
-      oldDelegate.direction != direction;
+      oldDelegate.direction != direction ||
+      oldDelegate.centerIcon != centerIcon;
 }
 
 /// UIKit's tab bar badge: [text] in white 12pt medium, centered on a

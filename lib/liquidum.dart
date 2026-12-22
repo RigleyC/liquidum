@@ -13,11 +13,14 @@ export 'src/glass.dart'
         GlassDatePickerMode,
         GlassEditMenu,
         GlassGroup,
+        GlassMenuController,
+        GlassMenuHandle,
         GlassMenuItem,
         GlassSheetDetent,
         GlassStyle,
         showGlassActionSheet,
         showGlassAlert,
+        showGlassMenu,
         showGlassPopover,
         showGlassSheet;
 export 'src/bars/item.dart' show GlassBarItem;
@@ -27,7 +30,7 @@ export 'src/controls/slider.dart' show GlassSlider;
 export 'src/controls/switch.dart' show GlassSwitch;
 export 'src/glass_backdrop.dart' show GlassBackdrop, GlassBrightness;
 export 'src/tab_bar/decoration.dart' show GlassDecoration, GlassFill;
-export 'src/tab_bar/item.dart' show GlassTabItem;
+export 'src/tab_bar/item.dart' show GlassTabItem, GlassTabWidgetBuilder;
 export 'src/tab_bar/tab_bar.dart' show GlassTabBar;
 export 'src/tab_scaffold.dart'
     show GlassTab, GlassTabController, GlassTabScaffold;

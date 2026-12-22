@@ -5,13 +5,15 @@ import 'dart:ui' as ui;
 // ignore: deprecated_member_use
 import 'package:flutter/cupertino.dart' show CupertinoTextField;
 import 'package:flutter/foundation.dart' show listEquals;
-import 'package:flutter/services.dart' show TextInputAction;
+import 'package:flutter/services.dart' show HapticFeedback, TextInputAction;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
 import '../dynamic_type.dart';
 import '../frame_sampler.dart';
+import '../glass.dart'
+    show Glass, GlassMenuController, GlassMenuHandle, GlassMenuItem, showGlassMenu;
 import '../glass_backdrop.dart';
 import '../screen_anchor.dart' show GlassPassLayer;
 import '../shader_program.dart';
@@ -66,11 +68,18 @@ class GlassTabBar extends StatefulWidget {
     this.indicator,
     this.lens,
     this.padding,
+    this.showLabels = true,
+    this.minimizedSize,
     this.search,
     this.accessory,
     this.minimized = false,
     this.onExpand,
     this.reduceTransparency = false,
+    this.menuController,
+    this.menuTextStyle,
+    this.selecting = false,
+    this.selectionContent,
+    this.selectionWidth,
     this.searchController,
     this.searchFocusNode,
     this.searchPlaceholder = 'Search',
@@ -163,6 +172,33 @@ class GlassTabBar extends StatefulWidget {
   /// The lens the selection lifts into still rises out of the bar as UIKit's
   /// does, 4pt past its top and bottom edges whatever the padding.
   final EdgeInsetsGeometry? padding;
+
+  /// Whether tabs draw their [GlassTabItem.label] under the icon. When false,
+  /// icons are centered vertically inside the bar and labels remain used for
+  /// accessibility. Defaults to true.
+  final bool showLabels;
+
+  /// Diameter of the collapsed circle when [minimized] is true. Defaults to
+  /// UIKit's 48pt.
+  final double? minimizedSize;
+
+  /// Reports whether a per-tab menu is open and allows the host to close it
+  /// (for example on outside tap or back navigation).
+  final GlassMenuController? menuController;
+
+  /// Text style for rows in a per-tab [GlassTabItem.menuItems] menu.
+  final TextStyle? menuTextStyle;
+
+  /// When true, the bar morphs into a pill displaying [selectionContent]
+  /// (such as a multi-select action bar).
+  final bool selecting;
+
+  /// Content shown inside the selection pill while [selecting] is true.
+  final Widget? selectionContent;
+
+  /// Target width of the selection pill while [selecting] is true. Clamped
+  /// to the bar's available width; defaults to the full width.
+  final double? selectionWidth;
 
   /// A search tab, as UIKit's `UISearchTab`: a glass circle of its own at
   /// the bar's trailing end, with the platter at its leading end (from three
@@ -258,7 +294,7 @@ class GlassTabBar extends StatefulWidget {
 }
 
 class _GlassTabBarState extends State<GlassTabBar>
-    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   late final GlassTabBarPhysics _physics = GlassTabBarPhysics(
     count: widget.items.length,
     selectedIndex: _slot(widget.selectedIndex),
@@ -310,6 +346,29 @@ class _GlassTabBarState extends State<GlassTabBar>
   late final Ticker _ticker = createTicker(_tick);
   final _Frame _frame = _Frame();
   int? _pointer;
+
+  // Per-tab menu state (morphing via showGlassMenu).
+  static const Duration _dwellDuration = Duration(milliseconds: 300);
+  static const double _dwellSlop = 8.0;
+  static const double _dragSlop = 6.0;
+  GlassMenuHandle? _menuHandle;
+  int? _menuTabIndex;
+  bool _menuTracking = false;
+  bool _menuOpen = false;
+  Offset? _pressStart;
+  bool _moved = false;
+  Timer? _dwellTimer;
+  int? _dwellTab;
+  Offset? _dwellOrigin;
+  final GlobalKey _barKey = GlobalKey();
+
+  // Selection-pill morph (0 = tabs, 1 = selectionContent pill).
+  late final AnimationController _selectionAnim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 260),
+    value: widget.selecting ? 1.0 : 0.0,
+  );
+  Widget? _lastSelectionContent;
 
   // The adaptive appearance, fed by readings of the backdrop under the bar:
   // UIKit reads it about every frame; this, every 50ms while frames are
@@ -384,6 +443,127 @@ class _GlassTabBarState extends State<GlassTabBar>
     }
   }
 
+  void _cancelDwell() {
+    _dwellTimer?.cancel();
+    _dwellTimer = null;
+    _dwellTab = null;
+    _dwellOrigin = null;
+  }
+
+  void _armDwell(int index, Offset local, Offset global) {
+    final List<GlassMenuItem>? items = widget.items[index].menuItems;
+    if (items == null || items.isEmpty) {
+      _cancelDwell();
+      return;
+    }
+    final Offset? origin = _dwellOrigin;
+    if (_dwellTab == index &&
+        origin != null &&
+        (local - origin).distance <= _dwellSlop) {
+      return;
+    }
+    _cancelDwell();
+    _dwellTab = index;
+    _dwellOrigin = local;
+    _dwellTimer = Timer(_dwellDuration, () {
+      _dwellTimer = null;
+      _dwellTab = null;
+      _dwellOrigin = null;
+      if (!mounted || _pointer == null || _menuOpen || widget.minimized || widget.selecting) {
+        return;
+      }
+      _openMenu(index, tracking: true);
+    });
+  }
+
+  void _openMenu(int index, {required bool tracking}) {
+    if (_menuOpen || !mounted) {
+      return;
+    }
+    final List<GlassMenuItem>? items = widget.items[index].menuItems;
+    if (items == null || items.isEmpty) {
+      return;
+    }
+    final RenderBox? barBox =
+        _barKey.currentContext?.findRenderObject() as RenderBox?;
+    if (barBox == null || !barBox.attached) {
+      return;
+    }
+    final Rect barGlobal =
+        barBox.localToGlobal(Offset.zero) & barBox.size;
+    final GlassTabItem item = widget.items[index];
+    final bool contrast = MediaQuery.highContrastOf(context);
+    final Color color = GlassTabBarStyle.resolve(
+      item.selectedColor ?? widget.selectedColor ?? GlassTabBarStyle.systemBlue,
+      dark: _contentDark,
+      contrast: contrast,
+    );
+    final Widget sourceContent = item.builder != null
+        ? item.builder!(context, color, true, 0)
+        : IconTheme.merge(
+            data: IconThemeData(color: color, size: 26),
+            child: item.selectedIcon ?? item.icon,
+          );
+    _menuOpen = true;
+    _menuTabIndex = index;
+    _menuTracking = tracking;
+    widget.menuController?.setOpen(true);
+    HapticFeedback.selectionClick();
+    final bool reduceMotion =
+        MediaQuery.disableAnimationsOf(context) ||
+        View.of(context).platformDispatcher.accessibilityFeatures.reduceMotion;
+    final int slot = _slot(index);
+    final double slotCenterX = _physics.tabCenter(slot);
+    final Offset closeTo = Offset(
+      barGlobal.left + slotCenterX,
+      barGlobal.center.dy,
+    );
+    _menuHandle = showGlassMenu(
+      context: context,
+      items: items,
+      source: barGlobal,
+      fromEnd: slot >= widget.items.length / 2,
+      closeTo: closeTo,
+      sourceContent: sourceContent,
+      brightness: _contentDark ? Brightness.dark : Brightness.light,
+      reduceTransparency: widget.reduceTransparency,
+      reduceMotion: reduceMotion,
+      menuTextStyle: widget.menuTextStyle,
+      onClosing: () {
+        if (!mounted) {
+          return;
+        }
+        _menuOpen = false;
+        _menuTracking = false;
+        _menuTabIndex = null;
+        widget.menuController?.setOpen(false);
+      },
+      onClosed: () {
+        _menuHandle = null;
+        if (!mounted) {
+          return;
+        }
+        _menuOpen = false;
+        _menuTracking = false;
+        _menuTabIndex = null;
+        widget.menuController?.setOpen(false);
+      },
+    );
+  }
+
+  void _closeMenu() {
+    _cancelDwell();
+    final GlassMenuHandle? handle = _menuHandle;
+    if (handle != null) {
+      handle.close();
+    } else if (_menuOpen) {
+      _menuOpen = false;
+      _menuTracking = false;
+      _menuTabIndex = null;
+      widget.menuController?.setOpen(false);
+    }
+  }
+
   void _handlePointer(PointerEvent event) {
     switch (event) {
       case PointerDownEvent():
@@ -391,21 +571,73 @@ class _GlassTabBarState extends State<GlassTabBar>
           return;
         }
         _pointer = event.pointer;
+        _pressStart = event.localPosition;
+        _moved = false;
+        if (_menuOpen) {
+          _menuTracking = true;
+          _menuHandle?.moveTo(event.position);
+          return;
+        }
+        final int slot = _physics.nearestTab(event.localPosition.dx);
+        final int index = _slot(slot);
+        final List<GlassMenuItem>? menuItems = widget.items[index].menuItems;
+        final bool hasMenu = menuItems != null && menuItems.isNotEmpty;
+        if (hasMenu && index == widget.selectedIndex && !_searchSelected) {
+          _openMenu(index, tracking: true);
+          return;
+        }
         _physics.pointerDown(event.localPosition, time: _timeOf(event));
+        if (hasMenu) {
+          _armDwell(index, event.localPosition, event.position);
+        }
       case PointerMoveEvent():
         if (event.pointer != _pointer) {
           return;
         }
+        if (_pressStart != null &&
+            (event.localPosition - _pressStart!).distance > _dragSlop) {
+          _moved = true;
+        }
+        if (_menuOpen) {
+          if (_menuTracking) {
+            _menuHandle?.moveTo(event.position);
+          }
+          return;
+        }
         _physics.pointerMove(event.localPosition, time: _timeOf(event));
+        final int slot = _physics.nearestTab(event.localPosition.dx);
+        final int index = _slot(slot);
+        final List<GlassMenuItem>? menuItems = widget.items[index].menuItems;
+        if (menuItems != null && menuItems.isNotEmpty) {
+          _armDwell(index, event.localPosition, event.position);
+        } else {
+          _cancelDwell();
+        }
       case PointerUpEvent():
         if (event.pointer != _pointer) {
           return;
         }
         _pointer = null;
-        final int index = _slot(_physics.pointerUp(time: _timeOf(event)));
+        _cancelDwell();
+        if (_menuOpen) {
+          if (_menuTracking) {
+            _menuTracking = false;
+            _menuHandle?.release(event.position);
+          }
+          return;
+        }
+        final int releasedSlot = _physics.pointerUp(time: _timeOf(event));
+        final int index = _slot(releasedSlot);
+        final List<GlassMenuItem>? menuItems = widget.items[index].menuItems;
+        final bool hasMenu = menuItems != null && menuItems.isNotEmpty;
+        if (_moved && hasMenu && index != widget.selectedIndex) {
+          _openMenu(index, tracking: false);
+          return;
+        }
         if (index == widget.selectedIndex) {
           widget.onReselected?.call(index);
         } else {
+          HapticFeedback.selectionClick();
           widget.onSelected(index);
           // If the choice is not taken up, go back to the selected tab.
           SchedulerBinding.instance.addPostFrameCallback((_) {
@@ -424,6 +656,12 @@ class _GlassTabBarState extends State<GlassTabBar>
           return;
         }
         _pointer = null;
+        _cancelDwell();
+        if (_menuOpen && _menuTracking) {
+          _menuTracking = false;
+          _closeMenu();
+          return;
+        }
         _physics.pointerCancel(time: _timeOf(event));
       default:
         return;
@@ -443,6 +681,10 @@ class _GlassTabBarState extends State<GlassTabBar>
       ..set(widget.minimized, 0, animate: false)
       ..setSearch(_searchOpen, 0, animate: false);
     _searchFocus.addListener(_focusChanged);
+    widget.menuController?.attach(_closeMenu);
+    if (widget.selectionContent != null) {
+      _lastSelectionContent = widget.selectionContent;
+    }
     GlassTabBar.precache().then((_) {
       if (mounted) {
         _frame.notify();
@@ -508,7 +750,39 @@ class _GlassTabBarState extends State<GlassTabBar>
         _physics.select(selected);
       }
     }
+    if (widget.menuController != oldWidget.menuController) {
+      oldWidget.menuController?.detach(_closeMenu);
+      widget.menuController?.attach(_closeMenu);
+      widget.menuController?.setOpen(_menuOpen);
+    }
+    if (widget.selectionContent != null) {
+      _lastSelectionContent = widget.selectionContent;
+    }
+    if (widget.selecting != oldWidget.selecting) {
+      if (widget.selecting && _menuOpen) {
+        _closeMenu();
+      }
+      final bool reduceMotion =
+          MediaQuery.disableAnimationsOf(context) ||
+          View.of(context).platformDispatcher.accessibilityFeatures.reduceMotion;
+      if (reduceMotion) {
+        _selectionAnim.value = widget.selecting ? 1.0 : 0.0;
+      } else {
+        _selectionAnim.animateTo(
+          widget.selecting ? 1.0 : 0.0,
+          curve: Curves.easeOutCubic,
+        );
+      }
+    }
+    if (widget.selectedIndex != oldWidget.selectedIndex && _menuOpen) {
+      if (_menuTabIndex != widget.selectedIndex) {
+        _closeMenu();
+      }
+    }
     if (widget.minimized != oldWidget.minimized) {
+      if (widget.minimized && _menuOpen) {
+        _closeMenu();
+      }
       _minimize.set(widget.minimized, _frameTime);
     }
     if (widget.searchFocusNode != oldWidget.searchFocusNode) {
@@ -524,6 +798,10 @@ class _GlassTabBarState extends State<GlassTabBar>
 
   @override
   void dispose() {
+    widget.menuController?.detach(_closeMenu);
+    _cancelDwell();
+    _menuHandle?.close();
+    _selectionAnim.dispose();
     _searchFocus.removeListener(_focusChanged);
     _ownFocus?.dispose();
     WidgetsBinding.instance.removeObserver(this);
@@ -602,13 +880,17 @@ class _GlassTabBarState extends State<GlassTabBar>
               layer: layer,
               style: style,
               dark: _contentDark,
+              showLabels: widget.showLabels,
+              fold: widget.minimized ? 1.0 : 0.0,
             ),
           );
-    return SizedBox(
-      height: GlassTabBar.heightWith(
-        widget.padding,
-        accessory: widget.accessory != null,
-      ),
+    final double barHeight = GlassTabBar.heightWith(
+      widget.padding,
+      accessory: widget.accessory != null,
+    );
+    final Widget tabBarCore = SizedBox(
+      key: _barKey,
+      height: barHeight,
       child: _TabBarLayout(
         physics: _physics,
         appearance: _appearance,
@@ -622,7 +904,7 @@ class _GlassTabBarState extends State<GlassTabBar>
         devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
         contentDark: _contentDark,
         hasOriginal: anyOriginal(items, style),
-        labelWidth: _widestLabel(context, items, style),
+        labelWidth: widget.showLabels ? _widestLabel(context, items, style) : 0,
         tints: <Color>[for (final GlassTabItem item in items) tintOf(item)],
         contrast: contrast,
         glass: (widget.glass ?? const GlassDecoration()).withColor(
@@ -641,6 +923,7 @@ class _GlassTabBarState extends State<GlassTabBar>
         tabCount: items.length,
         hasSearch: search != null,
         hasAccessory: widget.accessory != null,
+        minimizedSize: widget.minimizedSize ?? 48,
         minimize: _minimize,
         searchSelected: _searchSelected,
         onSearch: () => widget.onSelected(widget.items.length),
@@ -699,7 +982,14 @@ class _GlassTabBarState extends State<GlassTabBar>
               onTap: _searchOpen ? _exitSearch : widget.onExpand,
               // While searching, it is the last tab, not the selected one.
               child: Center(
-                child: _searchOpen
+                child: shown.builder != null
+                    ? shown.builder!(
+                        context,
+                        _searchOpen ? normal : tintOf(shown),
+                        !_searchOpen,
+                        1.0,
+                      )
+                    : _searchOpen
                     ? icon(shown.icon, normal)
                     : icon(shown.selectedIcon ?? shown.icon, tintOf(shown)),
               ),
@@ -760,6 +1050,65 @@ class _GlassTabBarState extends State<GlassTabBar>
           ],
         ],
       ),
+    );
+    final Widget? pillContent = widget.selectionContent ?? _lastSelectionContent;
+    if (pillContent == null) {
+      return tabBarCore;
+    }
+    return AnimatedBuilder(
+      animation: _selectionAnim,
+      builder: (BuildContext context, Widget? child) {
+        final double t = _selectionAnim.value.clamp(0.0, 1.0);
+        if (t <= 0.001) {
+          return child!;
+        }
+        return LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints constraints) {
+            final double maxW = constraints.hasBoundedWidth
+                ? constraints.maxWidth
+                : 320;
+            final double pillW = ui.lerpDouble(
+              maxW,
+              math.min(maxW, widget.selectionWidth ?? maxW),
+              t,
+            )!;
+            final double rowH = GlassTabBar.heightWith(widget.padding);
+            return SizedBox(
+              height: barHeight,
+              child: Stack(
+                alignment: Alignment.bottomCenter,
+                clipBehavior: Clip.none,
+                children: <Widget>[
+                  if (t < 0.999)
+                    IgnorePointer(
+                      ignoring: t > 0.5,
+                      child: Opacity(
+                        opacity: (1.0 - t).clamp(0.0, 1.0),
+                        child: Transform.scale(
+                          scale: ui.lerpDouble(1.0, 0.9, t)!,
+                          child: child,
+                        ),
+                      ),
+                    ),
+                  Opacity(
+                    opacity: t,
+                    child: SizedBox(
+                      width: pillW,
+                      height: rowH,
+                      child: Glass(
+                        brightness: widget.brightness,
+                        reduceTransparency: widget.reduceTransparency,
+                        child: pillContent,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+      child: tabBarCore,
     );
   }
 }
@@ -859,6 +1208,7 @@ class _TabBarLayout extends MultiChildRenderObjectWidget {
     required this.tabCount,
     required this.hasSearch,
     required this.hasAccessory,
+    required this.minimizedSize,
     required this.minimize,
     required this.searchSelected,
     required this.onSearch,
@@ -879,6 +1229,7 @@ class _TabBarLayout extends MultiChildRenderObjectWidget {
   final int tabCount;
   final bool hasSearch;
   final bool hasAccessory;
+  final double minimizedSize;
   final GlassTabBarMinimize minimize;
   final bool searchSelected;
   final VoidCallback onSearch;
@@ -929,6 +1280,7 @@ class _TabBarLayout extends MultiChildRenderObjectWidget {
       tabCount: tabCount,
       hasSearch: hasSearch,
       hasAccessory: hasAccessory,
+      minimizedSize: minimizedSize,
       minimize: minimize,
       searchSelected: searchSelected,
       onSearch: onSearch,
@@ -966,6 +1318,7 @@ class _TabBarLayout extends MultiChildRenderObjectWidget {
       ..tabCount = tabCount
       ..hasSearch = hasSearch
       ..hasAccessory = hasAccessory
+      ..minimizedSize = minimizedSize
       ..searchSelected = searchSelected
       ..onSearch = onSearch
       ..onExpand = onExpand
@@ -1017,6 +1370,7 @@ class _RenderGlassTabBar extends RenderBox
     int tabCount = 0,
     this._hasSearch = false,
     this._hasAccessory = false,
+    this._minimizedSize = 48,
     GlassTabBarMinimize? minimize,
     this._searchSelected = false,
     this.onSearch,
@@ -1405,7 +1759,14 @@ class _RenderGlassTabBar extends RenderBox
   // 62pt circles' place), the accessory between them 8pt from each. Its
   // search field: from 12pt after the circle to the row's end, and with the
   // keyboard, 12pt short of a close button there.
-  static const double _minimizedSize = 48;
+  double get minimizedSize => _minimizedSize;
+  double _minimizedSize;
+  set minimizedSize(double value) {
+    if (value != _minimizedSize) {
+      _minimizedSize = value;
+      markNeedsLayout();
+    }
+  }
   static const double _minimizedGap = 8;
   static const double _fieldGap = 12;
 
@@ -1430,8 +1791,8 @@ class _RenderGlassTabBar extends RenderBox
   _shapes() {
     final double row = _barRowHeight;
     final double mid = _barRowTop + row / 2;
-    const double d = _minimizedSize;
-    final double inset = (GlassTabBar.height - d) / 2;
+    final double d = _minimizedSize;
+    final double inset = (row - d) / 2;
     final bool rtl = _textDirection == TextDirection.rtl;
     Rect mirror(Rect r) => rtl
         ? Rect.fromLTRB(
@@ -1584,12 +1945,12 @@ class _RenderGlassTabBar extends RenderBox
     // each frame. Each icon is laid out as big as its circle, centered in
     // it, so that its frame for screen readers is the circle.
     _minimizedIcon?.layout(
-      BoxConstraints.tight(const Size.square(_minimizedSize)),
+      BoxConstraints.tight(Size.square(_minimizedSize)),
       parentUsesSize: true,
     );
     final double inline =
         size.width -
-        2 * ((GlassTabBar.height - _minimizedSize) / 2) -
+        2 * ((_barRowHeight - _minimizedSize) / 2) -
         (_minimizedSize + _minimizedGap) * (_hasSearch ? 2 : 1);
     _accessory?.layout(
       BoxConstraints(
@@ -1605,7 +1966,7 @@ class _RenderGlassTabBar extends RenderBox
     );
     _searchField?.layout(BoxConstraints.tight(_fieldFocused.size));
     _closeIcon?.layout(
-      BoxConstraints.tight(const Size.square(_minimizedSize)),
+      BoxConstraints.tight(Size.square(_minimizedSize)),
       parentUsesSize: true,
     );
     _placeExtras(shapes);
