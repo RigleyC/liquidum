@@ -578,6 +578,8 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
   // The source the menu grows out of and goes back into: a point once an
   // edit menu's capsule is gone ([_GlassMenuOverlay.closeTo]).
   late Rect _src = widget.source;
+  late Widget _sourceContent = widget.sourceContent;
+  late Color? _sourceTint = widget.sourceTint;
   bool _sourceGone = false;
 
   // Where the source melts to and the menu grows from: the source, or the
@@ -954,6 +956,21 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
     });
   }
 
+  /// Updates the morphing source content, tint, and/or rect while the menu
+  /// is open or closing (for example when a profile switch updates an avatar).
+  void updateSource(Widget content, {Color? tint, Rect? source}) {
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _sourceContent = content;
+      _sourceTint = tint;
+      if (source != null) {
+        _src = source;
+      }
+    });
+  }
+
   void _openSub(GlassMenuItem item) {
     // The row where the menu will have receded to (0.97 from its top
     // corner), as UIKit places the submenu.
@@ -1100,7 +1117,7 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
                 Positioned.fromRect(
                   rect: sourceRect,
                   child: Glass(
-                    tint: widget.sourceTint,
+                    tint: _sourceTint,
                     brightness: widget.brightness,
                     reduceTransparency: widget.reduceTransparency,
                     child: Opacity(
@@ -1114,7 +1131,7 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
                             child: SizedBox(
                               width: s.width,
                               height: s.height,
-                              child: widget.sourceContent,
+                              child: _sourceContent,
                             ),
                           ),
                         ),
@@ -2019,19 +2036,58 @@ class _ContextPreview extends StatelessWidget {
 /// and back into it. [sourceContent] is drawn on the source's glass while
 /// it shrinks away. For Liquidum's bars; not exported.
 class GlassMenuAnchor extends StatefulWidget {
+  /// Creates a menu anchor around [child] (or [builder]).
   const GlassMenuAnchor({
     super.key,
     required this.items,
     required this.sourceContent,
     this.longPress = false,
-    required this.child,
-  });
+    this.enabled = true,
+    this.brightness,
+    this.reduceTransparency = false,
+    this.reduceMotion = false,
+    this.menuTextStyle,
+    this.sourceTint,
+    this.onClose,
+    this.builder,
+    this.child,
+  }) : assert(child != null || builder != null, 'Provide child or builder.');
 
-  /// The menu's items, asked for each time it opens.
+  /// The menu's items, asked for each time it opens and on rebuild while open.
   final List<GlassMenuItem> Function() items;
+
+  /// Drawn on the morphing source glass as the menu opens and closes.
   final Widget sourceContent;
+
+  /// When true, a 0.6s hold opens the menu instead of a touch down.
   final bool longPress;
-  final Widget child;
+
+  /// Whether user gestures can open the menu.
+  final bool enabled;
+
+  /// Optional brightness override for the menu's glass and rows.
+  final Brightness? brightness;
+
+  /// Whether the menu's glass uses Reduce Transparency.
+  final bool reduceTransparency;
+
+  /// Whether the menu opens and closes without the morph animation.
+  final bool reduceMotion;
+
+  /// Optional text style for menu rows.
+  final TextStyle? menuTextStyle;
+
+  /// Optional tint for the morphing source glass to match the trigger.
+  final Color? sourceTint;
+
+  /// Called once the menu finishes closing.
+  final VoidCallback? onClose;
+
+  /// Optional builder giving the trigger widget an [open] callback.
+  final Widget Function(BuildContext context, VoidCallback? open)? builder;
+
+  /// The trigger widget when [builder] is not provided.
+  final Widget? child;
 
   /// How long UIKit's back button is held before its history opens.
   static const Duration longPressDelay = Duration(milliseconds: 600);
@@ -2058,8 +2114,52 @@ class _GlassMenuAnchorState extends State<GlassMenuAnchor> {
     return box is RenderBox ? box.globalToLocal(global) : global;
   }
 
+  Rect? _localSource() {
+    final RenderObject? box = context.findRenderObject();
+    final RenderObject? overlayBox =
+        Overlay.maybeOf(context, rootOverlay: true)?.context.findRenderObject();
+    if (box is! RenderBox ||
+        !box.attached ||
+        overlayBox is! RenderBox ||
+        !overlayBox.attached) {
+      return null;
+    }
+    return MatrixUtils.transformRect(
+      box.getTransformTo(overlayBox),
+      Offset.zero & box.size,
+    );
+  }
+
+  bool _syncScheduled = false;
+
+  @override
+  void didUpdateWidget(covariant GlassMenuAnchor oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_menu == null || _syncScheduled) {
+      return;
+    }
+    _syncScheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _syncScheduled = false;
+      if (!mounted) {
+        return;
+      }
+      final _GlassMenuOverlayState? state = _menu?.currentState;
+      if (state == null) {
+        return;
+      }
+      state
+        ..updateItems(widget.items())
+        ..updateSource(
+          widget.sourceContent,
+          tint: widget.sourceTint,
+          source: _localSource(),
+        );
+    });
+  }
+
   void _open() {
-    if (_menu != null || !mounted) {
+    if (_menu != null || !mounted || !widget.enabled) {
       return;
     }
     final List<GlassMenuItem> items = widget.items();
@@ -2071,17 +2171,25 @@ class _GlassMenuAnchorState extends State<GlassMenuAnchor> {
         context: context,
         items: items,
         sourceContent: widget.sourceContent,
+        sourceTint: widget.sourceTint,
+        brightness: widget.brightness,
+        reduceTransparency: widget.reduceTransparency,
+        reduceMotion: widget.reduceMotion,
+        menuTextStyle: widget.menuTextStyle,
         onClosed: () {
           if (mounted) {
             setState(() => _menu = null);
+          } else {
+            _menu = null;
           }
+          widget.onClose?.call();
         },
       );
     });
   }
 
   void _down(PointerDownEvent event) {
-    if (_menu != null || widget.longPress) {
+    if (_menu != null || widget.longPress || !widget.enabled) {
       return;
     }
     _pointer = event.pointer;
@@ -2121,6 +2229,9 @@ class _GlassMenuAnchorState extends State<GlassMenuAnchor> {
   }
 
   void _longPressed(LongPressStartDetails details) {
+    if (!widget.enabled) {
+      return;
+    }
     _pointer = -1;
     _downAt = details.globalPosition;
     _dragged = false;
@@ -2132,9 +2243,13 @@ class _GlassMenuAnchorState extends State<GlassMenuAnchor> {
   @override
   Widget build(BuildContext context) {
     final bool open = _menu != null;
+    final VoidCallback? openCallback = widget.enabled ? _open : null;
+    final Widget raw = widget.builder != null
+        ? widget.builder!(context, openCallback)
+        : widget.child!;
     Widget child = _GlassHiddenScope(
       hidden: open || _GlassHiddenScope.above(context),
-      child: _Hidden(hidden: open, child: widget.child),
+      child: _Hidden(hidden: open, child: raw),
     );
     if (widget.longPress) {
       // A long press wins over the child's tap; its moves and lift go to

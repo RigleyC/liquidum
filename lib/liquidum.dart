@@ -13,6 +13,7 @@ export 'src/glass.dart'
         GlassDatePickerMode,
         GlassEditMenu,
         GlassGroup,
+        GlassMenuAnchor,
         GlassMenuController,
         GlassMenuHandle,
         GlassMenuItem,
