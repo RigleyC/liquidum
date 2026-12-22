@@ -1090,16 +1090,16 @@ class _GlassTabBarState extends State<GlassTabBar>
                         ),
                       ),
                     ),
-                  Opacity(
-                    opacity: t,
-                    child: SizedBox(
-                      width: pillW,
-                      height: rowH,
-                      child: Glass(
-                        brightness: widget.brightness,
-                        reduceTransparency: widget.reduceTransparency,
-                        child: pillContent,
-                      ),
+                  // No Opacity around the glass: it would cut it off from the
+                  // backdrop. Only the content fades.
+                  SizedBox(
+                    width: pillW,
+                    height: rowH,
+                    child: Glass(
+                      visible: widget.selecting,
+                      brightness: widget.brightness,
+                      reduceTransparency: widget.reduceTransparency,
+                      child: Opacity(opacity: t, child: pillContent),
                     ),
                   ),
                 ],
