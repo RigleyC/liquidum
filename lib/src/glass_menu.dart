@@ -26,6 +26,7 @@ class GlassMenuItem {
     this.destructive = false,
     this.checked = false,
     this.selected = false,
+    this.keepsMenuOpen = false,
   }) : items = null,
        _divider = false;
 
@@ -38,6 +39,7 @@ class GlassMenuItem {
       destructive = false,
       checked = false,
       selected = false,
+      keepsMenuOpen = false,
       items = null,
       _divider = true;
 
@@ -51,6 +53,7 @@ class GlassMenuItem {
   }) : onPressed = null,
        destructive = false,
        checked = false,
+       keepsMenuOpen = false,
        _divider = false;
 
   /// The row's text; null for a divider.
@@ -77,6 +80,9 @@ class GlassMenuItem {
   /// checkmark shows at the row's trailing edge, as in UIKit's menu attached
   /// to a selected tab. Semantics report the row as selected.
   final bool selected;
+
+  /// Whether choosing this item keeps the menu open (for multi-select menus).
+  final bool keepsMenuOpen;
 
   /// A submenu's items.
   final List<GlassMenuItem>? items;
@@ -137,6 +143,11 @@ class GlassMenuHandle {
 
   /// Cancels a press-to-open gesture before the menu finishes opening.
   void cancelPress() => _key.currentState?.cancelPress();
+
+  /// Replaces the open menu's items in place (for example when a
+  /// [GlassMenuItem.keepsMenuOpen] item toggles its checkmark).
+  void updateItems(List<GlassMenuItem> items) =>
+      _key.currentState?.updateItems(items);
 }
 
 /// Opens [items] in a glass menu that grows out of [source] (global rect, or
@@ -157,6 +168,7 @@ GlassMenuHandle showGlassMenu({
   bool reduceTransparency = false,
   bool reduceMotion = false,
   TextStyle? menuTextStyle,
+  Color? sourceTint,
 }) {
   return GlassMenuHandle._(
     _showGlassMenu(
@@ -175,6 +187,7 @@ GlassMenuHandle showGlassMenu({
       reduceTransparency: reduceTransparency,
       reduceMotion: reduceMotion,
       menuTextStyle: menuTextStyle,
+      sourceTint: sourceTint,
     ),
   );
 }
@@ -394,6 +407,7 @@ GlobalKey<_GlassMenuOverlayState> _showGlassMenu({
   bool reduceTransparency = false,
   bool reduceMotion = false,
   TextStyle? menuTextStyle,
+  Color? sourceTint,
 }) {
   final OverlayState overlay = Overlay.of(context, rootOverlay: true);
   final RenderBox overlayBox = overlay.context.findRenderObject()! as RenderBox;
@@ -430,6 +444,7 @@ GlobalKey<_GlassMenuOverlayState> _showGlassMenu({
       reduceTransparency: reduceTransparency,
       reduceMotion: reduceMotion,
       menuTextStyle: menuTextStyle,
+      sourceTint: sourceTint,
       onClosing: onClosing,
       preview: preview == null
           ? null
@@ -463,6 +478,7 @@ class _GlassMenuOverlay extends StatefulWidget {
     this.reduceTransparency = false,
     this.reduceMotion = false,
     this.menuTextStyle,
+    this.sourceTint,
   });
 
   final Rect source;
@@ -498,6 +514,9 @@ class _GlassMenuOverlay extends StatefulWidget {
 
   /// The style of the menu rows' labels; null uses Liquidum's 17pt regular.
   final TextStyle? menuTextStyle;
+
+  /// Optional tint for the morphing source glass so it matches the trigger.
+  final Color? sourceTint;
 
   /// A context menu's view, drawn lifted over the dimmed screen (the menu
   /// grows out of its center and no source glass is drawn); null for a
@@ -919,7 +938,20 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
       return;
     }
     item.onPressed?.call();
-    close();
+    if (!item.keepsMenuOpen) {
+      close();
+    }
+  }
+
+  /// Replaces the displayed menu items in place while staying open.
+  void updateItems(List<GlassMenuItem> items) {
+    if (!mounted) {
+      return;
+    }
+    final int tileCount = widget.tiles.clamp(0, items.length);
+    setState(() {
+      _groups = _MenuMetrics.groups(items.sublist(tileCount));
+    });
   }
 
   void _openSub(GlassMenuItem item) {
@@ -1068,6 +1100,8 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
                 Positioned.fromRect(
                   rect: sourceRect,
                   child: Glass(
+                    tint: widget.sourceTint,
+                    brightness: widget.brightness,
                     reduceTransparency: widget.reduceTransparency,
                     child: Opacity(
                       opacity: (1 - shown),

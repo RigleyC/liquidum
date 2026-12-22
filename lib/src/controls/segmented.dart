@@ -36,6 +36,11 @@ class GlassSegmentedControl<T extends Object> extends StatefulWidget {
     required this.groupValue,
     required this.onValueChanged,
     this.tint,
+    this.trackColor,
+    this.labelColor,
+    this.textStyle,
+    this.selectedTextStyle,
+    this.brightness,
   }) : assert(children.length >= 2, 'At least two segments.');
 
   /// The segments, in order: a value and what shows for it (text takes
@@ -53,6 +58,21 @@ class GlassSegmentedControl<T extends Object> extends StatefulWidget {
   /// The selected segment's pill color (UIKit's `selectedSegmentTintColor`):
   /// white by default, a translucent gray in the dark appearance.
   final Color? tint;
+
+  /// Optional override for the segmented track background color.
+  final Color? trackColor;
+
+  /// Optional override for segment text and icon color.
+  final Color? labelColor;
+
+  /// Optional text style for unselected segments.
+  final TextStyle? textStyle;
+
+  /// Optional text style for the selected segment.
+  final TextStyle? selectedTextStyle;
+
+  /// Optional brightness override for dark/light defaults.
+  final Brightness? brightness;
 
   @override
   State<GlassSegmentedControl<T>> createState() =>
@@ -300,7 +320,8 @@ class _GlassSegmentedControlState<T extends Object>
   @override
   Widget build(BuildContext context) {
     final bool dark =
-        MediaQuery.platformBrightnessOf(context) == Brightness.dark;
+        (widget.brightness ?? MediaQuery.platformBrightnessOf(context)) ==
+        Brightness.dark;
     final bool still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     _lift.reduceMotion = still;
     _motion.reduceMotion = still;
@@ -309,7 +330,8 @@ class _GlassSegmentedControlState<T extends Object>
     _rtl = direction == TextDirection.rtl;
     final double opacity = _enabled ? 1 : _SegmentMetrics.disabledOpacity;
     final Color label = dimmed(
-      dark ? _SegmentMetrics.labelDark : _SegmentMetrics.labelLight,
+      widget.labelColor ??
+          (dark ? _SegmentMetrics.labelDark : _SegmentMetrics.labelLight),
       opacity,
     );
     // The label in medium: the selected segment's, and while the selection
@@ -331,13 +353,19 @@ class _GlassSegmentedControlState<T extends Object>
           // frame is the segment a finger taps, not just its label.
           child: Center(
             child: DefaultTextStyle.merge(
-              style: TextStyle(
-                fontSize: _SegmentMetrics.fontSize,
-                fontWeight: i == selected
-                    ? _SegmentMetrics.selectedWeight
-                    : _SegmentMetrics.weight,
-                color: label,
-              ),
+              style: (i == selected
+                      ? (widget.selectedTextStyle ??
+                            widget.textStyle ??
+                            const TextStyle(
+                              fontSize: _SegmentMetrics.fontSize,
+                              fontWeight: _SegmentMetrics.selectedWeight,
+                            ))
+                      : (widget.textStyle ??
+                            const TextStyle(
+                              fontSize: _SegmentMetrics.fontSize,
+                              fontWeight: _SegmentMetrics.weight,
+                            )))
+                  .copyWith(color: label),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               child: IconTheme.merge(
@@ -373,7 +401,8 @@ class _GlassSegmentedControlState<T extends Object>
             lift: _lift.lift,
             textDirection: direction,
             trackColor: dimmed(
-              dark ? _SegmentMetrics.trackDark : _SegmentMetrics.trackLight,
+              widget.trackColor ??
+                  (dark ? _SegmentMetrics.trackDark : _SegmentMetrics.trackLight),
               opacity,
             ),
             // The box paints the track (cut out under the lifted lens, as

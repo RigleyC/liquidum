@@ -66,12 +66,22 @@ class GlassButton extends StatelessWidget {
     this.menu,
     this.label,
     this.icon,
+    this.child,
+    this.iconSize,
+    this.iconColor,
+    this.minSize,
+    this.padding,
+    this.brightness,
+    this.reduceTransparency = false,
     this.semanticLabel,
     this.prominent = false,
     this.style = GlassStyle.regular,
     this.tint,
     this.size = GlassButtonSize.medium,
-  }) : assert(label != null || icon != null, 'A label, an icon or both.');
+  }) : assert(
+         label != null || icon != null || child != null,
+         'A label, an icon or a child.',
+       );
 
   /// Called when the button is tapped; null (with no [menu]) disables it.
   final VoidCallback? onPressed;
@@ -85,6 +95,27 @@ class GlassButton extends StatelessWidget {
 
   /// Shown before the label (as UIKit's image), or alone in a circle.
   final IconData? icon;
+
+  /// Custom widget shown inside the button in place of [label] / [icon].
+  final Widget? child;
+
+  /// Optional override for the icon's size (defaults to UIKit's size metric).
+  final double? iconSize;
+
+  /// Optional override for the icon/label foreground color.
+  final Color? iconColor;
+
+  /// Optional override for the round button's diameter (or capsule height).
+  final double? minSize;
+
+  /// Optional override for the button's horizontal/inner padding.
+  final EdgeInsetsGeometry? padding;
+
+  /// Optional brightness override for the glass and foreground color.
+  final Brightness? brightness;
+
+  /// Whether the button's glass uses Reduce Transparency.
+  final bool reduceTransparency;
 
   /// What screen readers call the button, in place of [label]. A button
   /// with only an [icon] has no text of its own: without this, VoiceOver
@@ -208,13 +239,46 @@ class GlassButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final m = _metrics;
-    final bool round = label == null;
+    final bool round = label == null && (child == null || padding == null);
     final bool white = _fill != null;
+    final double resolvedIconSize = iconSize ?? m.icon;
     final Widget content = Builder(
       builder: (BuildContext context) {
         final bool dark =
-            _glassIsDarkOf(context) ??
-            MediaQuery.platformBrightnessOf(context) == Brightness.dark;
+            brightness == Brightness.dark ||
+            (brightness == null &&
+                (_glassIsDarkOf(context) ??
+                    MediaQuery.platformBrightnessOf(context) ==
+                        Brightness.dark));
+        final Color fg = !_enabled
+            ? (dark ? const Color(0xFFEBEBF5) : const Color(0xFF3C3C43))
+            : iconColor ??
+                  (white || dark
+                      ? const Color(0xFFFFFFFF)
+                      : const Color(0xFF000000));
+        if (child != null) {
+          return Padding(
+            padding: padding ?? EdgeInsets.zero,
+            child: IconTheme.merge(
+              data: IconThemeData(
+                color: fg.withValues(alpha: _enabled ? fg.a : 0.3),
+                size: resolvedIconSize,
+              ),
+              child: DefaultTextStyle.merge(
+                style: TextStyle(
+                  color: fg.withValues(alpha: _enabled ? fg.a : 0.3),
+                ),
+                child: Opacity(
+                  opacity: _enabled ? 1 : 0.3,
+                  child: Center(
+                    widthFactor: padding == null ? null : 1,
+                    child: child!,
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
         return _GlassLabel(
           label: label,
           icon: icon,
@@ -224,18 +288,14 @@ class GlassButton extends StatelessWidget {
             letterSpacing: m.tracking,
             decoration: TextDecoration.none,
           ),
-          iconSize: m.icon,
-          iconBox: m.iconBox,
+          iconSize: resolvedIconSize,
+          iconBox: iconSize != null ? resolvedIconSize : m.iconBox,
           gap: _iconGap,
           side: round ? 0 : m.side,
           // UIKit's label colors: the label color (black on light glass,
           // white on dark), white on prominent glass, and the tertiary
           // label color (at its 0.3 alpha) when disabled.
-          color: !_enabled
-              ? (dark ? const Color(0xFFEBEBF5) : const Color(0xFF3C3C43))
-              : white || dark
-              ? const Color(0xFFFFFFFF)
-              : const Color(0xFF000000),
+          color: fg,
           strength: _enabled ? 1 : 0.3,
           textScaler: MediaQuery.textScalerOf(context),
           devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
@@ -243,20 +303,24 @@ class GlassButton extends StatelessWidget {
         );
       },
     );
-    final double height = round
-        ? m.circle
-        : m.height +
-              _languageExtra(
-                View.of(context).platformDispatcher.locale,
-                small: m.font < 17,
-              );
+    final double height =
+        minSize ??
+        (round
+            ? m.circle
+            : m.height +
+                  _languageExtra(
+                    View.of(context).platformDispatcher.locale,
+                    small: m.font < 17,
+                  ));
     final Widget button = SizedBox(
       height: height,
-      width: round ? m.circle : null,
+      width: round ? height : null,
       child: Glass._button(
         _material,
         style: style,
         tint: _fill,
+        brightness: brightness,
+        reduceTransparency: reduceTransparency,
         interactive: _enabled,
         child: content,
       ),
