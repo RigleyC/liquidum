@@ -73,7 +73,9 @@ uniform vec4 uSelected;    // selected symbols: offset added to half of what is 
 // size. [3]: how much the tabs' content and the selection show (both fade
 // as the bar collapses), the face's chroma gain and how much the glass
 // refracts (both less for Increase Contrast and Reduce Transparency).
-// [4]: the tabs' content blur as it fades (a gaussian sigma in points).
+// [4]: the tabs' content blur as it fades (a gaussian sigma in points), and
+// the platter's largest corner radius in capture pixels (0: none; a tall
+// menu panel keeps its corners at the bar's).
 uniform vec4 uExtra[5];
 #define GLASS_SHAPES 3
 #define CONTENT uExtra[3]
@@ -83,6 +85,10 @@ uniform sampler2D uContentAtlas;  // the tabs' content: a row per layer, a slot 
 
 out vec4 fragColor;
 
+// Only the platter's corners are capped; the lens and the beside-glass keep
+// half their short side.
+#define CORNER_RADIUS(s) \
+  min(min((s).z, (s).w), ((s) == uPlatter && uExtra[4].y > 0.0) ? uExtra[4].y : 1e4)
 #include "glass_material.glsl"
 #include "lens_material.glsl"
 

@@ -1,3 +1,4 @@
+import 'dart:ui' show Rect;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -127,6 +128,51 @@ class TabMenuMorph extends ChangeNotifier {
   }
 
   double get majorScale => 1.0 - math.max(pinch, 0.0);
+
+  /// Moves the open menu's end to [menuHeight] (rows added or removed) on
+  /// the springs it is already on: the pinch is not struck again.
+  void retarget(double menuHeight) {
+    _target = menuHeight;
+    running = true;
+    notifyListeners();
+  }
+
+  /// The platter with the selection pill applied: it lerps to [pill] by
+  /// [selection] (0 to 1). The render object and the menu's rows both use it.
+  static Rect platterWithSelection(Rect platter, Rect pill, double selection) =>
+      selection > 0 ? Rect.lerp(platter, pill, selection)! : platter;
+
+  /// The selection pill in a bar [barWidth] wide, [rowHeight] tall, its bottom
+  /// at [barHeight]: centered, [width] wide (clamped to the bar).
+  static Rect pillRect({
+    required double barWidth,
+    required double? width,
+    required double barHeight,
+    required double rowHeight,
+  }) {
+    final double w = math.min(barWidth, width ?? barWidth);
+    return Rect.fromLTWH((barWidth - w) / 2, barHeight - rowHeight, w, rowHeight);
+  }
+
+  /// The menu's panel, from the platter at rest: it grows up from the
+  /// platter's bottom edge to [height] (scaled by how far the platter is
+  /// swollen, so a press does not jump it), and narrows about its center by
+  /// [majorScale]. The bar's rows and its glass both take their rect here.
+  static Rect panelRect(
+    Rect platter, {
+    required double barHeight,
+    required double height,
+    required double majorScale,
+  }) {
+    final double h = height * platter.height / barHeight;
+    final double w = platter.width * majorScale;
+    return Rect.fromLTWH(
+      platter.center.dx - w / 2,
+      platter.bottom - h,
+      w,
+      h,
+    );
+  }
 
   static double tabsOpacity(double progress) =>
       1.0 - _smoothstep(0.0, 0.6, progress);

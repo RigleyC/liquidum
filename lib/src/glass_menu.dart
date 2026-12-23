@@ -169,6 +169,7 @@ GlassMenuHandle showGlassMenu({
   bool reduceMotion = false,
   TextStyle? menuTextStyle,
   Color? sourceTint,
+  bool fixedOrder = false,
 }) {
   return GlassMenuHandle._(
     _showGlassMenu(
@@ -188,6 +189,7 @@ GlassMenuHandle showGlassMenu({
       reduceMotion: reduceMotion,
       menuTextStyle: menuTextStyle,
       sourceTint: sourceTint,
+      fixedOrder: fixedOrder,
     ),
   );
 }
@@ -289,6 +291,9 @@ abstract final class _MorphSprings {
   // The source capsule narrows to a circle on a stiffer, critically damped
   // spring.
   static const double narrowResponse = 2 * math.pi / 28;
+
+  /// How far the source shrinks (and travels toward the menu's center).
+  static const double sourceEnd = 0.25;
 
   /// How deep the menu's content is blurred at the start (points), and
   /// once the menu is closing.
@@ -405,6 +410,7 @@ GlobalKey<_GlassMenuOverlayState> _showGlassMenu({
   bool reduceMotion = false,
   TextStyle? menuTextStyle,
   Color? sourceTint,
+  bool fixedOrder = false,
 }) {
   final OverlayState overlay = Overlay.of(context, rootOverlay: true);
   final RenderBox overlayBox = overlay.context.findRenderObject()! as RenderBox;
@@ -442,6 +448,7 @@ GlobalKey<_GlassMenuOverlayState> _showGlassMenu({
       reduceMotion: reduceMotion,
       menuTextStyle: menuTextStyle,
       sourceTint: sourceTint,
+      fixedOrder: fixedOrder,
       onClosing: onClosing,
       preview: preview == null
           ? null
@@ -476,9 +483,14 @@ class _GlassMenuOverlay extends StatefulWidget {
     this.reduceMotion = false,
     this.menuTextStyle,
     this.sourceTint,
+    this.fixedOrder = false,
   });
 
   final Rect source;
+
+  /// Keeps the rows in their order when the menu goes up (otherwise they
+  /// reverse, as UIKit's menus do).
+  final bool fixedOrder;
 
   /// The source melts from its end (its trailing circle): an edit menu's
   /// capsule into its chevron, the menu growing out of there.
@@ -576,6 +588,7 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
   // edit menu's capsule is gone ([_GlassMenuOverlay.closeTo]).
   late Rect _src = widget.source;
   late Widget _sourceContent = widget.sourceContent;
+  late Color? _sourceTint = widget.sourceTint;
   bool _sourceGone = false;
   GlassMenuItem? _highlight;
   final _GlassPressFeed _feed = _GlassPressFeed();
@@ -590,6 +603,34 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
     response: _MorphSprings.submenuResponse,
     dampingRatio: _MorphSprings.submenuDamping,
   );
+
+  // Where the source melts to and the menu grows from: the source, or the
+  // circle at its end.
+  Rect get _origin => widget.fromEnd && !_sourceGone
+      ? Rect.fromLTWH(
+          _src.right - _src.height,
+          _src.top,
+          _src.height,
+          _src.height,
+        )
+      : _src;
+
+  // The rows as they are shown after [tiles] lead: reversed when the menu
+  // goes up, unless [GlassMenuAnchor.fixedOrder].
+  List<List<GlassMenuItem>> _displayGroups(
+    List<GlassMenuItem> items,
+    int tiles,
+  ) {
+    final List<List<GlassMenuItem>> groups = _MenuMetrics.groups(
+      items.sublist(tiles),
+    );
+    if (!_up || tiles > 0 || widget.fixedOrder) {
+      return groups;
+    }
+    return groups.reversed
+        .map((List<GlassMenuItem> g) => g.reversed.toList())
+        .toList();
+  }
 
   // The rows' boxes in the overlay, where the menu settles.
   Iterable<(Rect, GlassMenuItem)> _rows() sync* {
@@ -905,7 +946,9 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
     if (_closing &&
         !_isContext &&
         _progress.value <= 0.008 &&
-        (_progress.velocity.abs() < 2.0 || _progress.isSettled)) {
+        (_progress.velocity.abs() < 2.0 || _progress.isSettled) &&
+        (_y.value - _src.center.dy).abs() < 0.5 &&
+        _narrow.value <= 0.02) {
       _ticker.stop();
       _last = null;
       widget.onClosed();
@@ -948,7 +991,8 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
     }
     final int tileCount = widget.tiles.clamp(0, items.length);
     setState(() {
-      _groups = _MenuMetrics.groups(items.sublist(tileCount));
+      _tiles = items.sublist(0, tileCount);
+      _groups = _displayGroups(items, tileCount);
     });
   }
 
@@ -960,6 +1004,7 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
     }
     setState(() {
       _sourceContent = content;
+      _sourceTint = tint;
       if (source != null) {
         _src = source;
       }
@@ -1034,29 +1079,53 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
       _menu = _place(media.size, media.padding, height, media.devicePixelRatio);
       _start(_menu!);
       _tiles = widget.items.sublist(0, tiles);
-      // Rows reversed when the menu goes up (tiles stay on top).
-      _groups = _up && tiles == 0
-          ? groups.reversed
-                .map((List<GlassMenuItem> g) => g.reversed.toList())
-                .toList()
-          : groups;
+      _groups = _displayGroups(widget.items, tiles);
     }
     final Rect menu = _menu!;
     final Rect s = _src;
+    final Rect o = _origin;
     final double p = _progress.value;
     final bool dark =
         (widget.brightness ?? media.platformBrightness) == Brightness.dark;
 
-    // Grow directly from the trigger's own rect into the menu rect and back
-    // (single glass shape, no detached circle bubble or drifting duplicate).
+    // The source: shrinks to a quarter, a quarter of the way to the menu's
+    // center, its capsule narrowing to a circle.
+    final double ks = 1 + (_MorphSprings.sourceEnd - 1) * p;
+    // (Melting from its end, it narrows into its end's circle.)
+    final double sw = ui.lerpDouble(s.width, s.height, _narrow.value)!;
+    final Offset base = Offset(
+      ui.lerpDouble(s.center.dx, o.center.dx, _narrow.value)!,
+      s.center.dy,
+    );
+    final Offset sc =
+        base + (menu.center - base) * (_MorphSprings.sourceEnd * p);
+    final Rect sourceRect = Rect.fromCenter(
+      center: sc,
+      width: math.max(sw * ks, 0),
+      height: math.max(s.height * ks, 0),
+    );
+
+    // The menu: from a circle half the source's height across, at the
+    // source's center, to its place; its height from its width's to its
+    // own, its corners from round to 34pt.
+    final double k0 = (s.height / 2) / _MenuMetrics.width;
+    final double km = k0 + (1 - k0) * p;
+    final double bh = ui.lerpDouble(_MenuMetrics.width, menu.height, p)!;
+    // Round until about halfway, then its own corners (UIKit's blob stays
+    // a circle longer than a linear change of the corners).
     final double pc = p.clamp(0.0, 1.0);
-    final double sourceRadius = s.shortestSide / 2;
-    final double radius = ui.lerpDouble(sourceRadius, _MenuMetrics.radius, pc)!;
+    final double radius =
+        km *
+        ui.lerpDouble(_MenuMetrics.width / 2, _MenuMetrics.radius, pc * pc)!;
     // Under an open submenu the menu recedes to 0.97 from its top corner
     // and dims.
     final double q = _sub == null ? 0 : _subSpring.value;
     final double recede = 1 - 0.03 * q;
-    final Rect morphRect = Rect.lerp(s, menu, pc)!;
+    final Rect morphRect = Rect.fromCenter(
+      center: Offset(ui.lerpDouble(o.center.dx, menu.center.dx, p)!, _y.value),
+      width: math.max(_MenuMetrics.width * km, 0),
+      height: math.max(bh * km, 0),
+    );
     final Rect menuRect = Rect.fromLTWH(
       morphRect.left,
       morphRect.top,
@@ -1064,7 +1133,6 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
       morphRect.height * recede,
     );
     final double shown = pc;
-    final double km = ui.lerpDouble(s.width / _MenuMetrics.width, 1.0, pc)!;
 
     return Stack(
       children: <Widget>[
@@ -1080,6 +1148,34 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
           reduceTransparency: widget.reduceTransparency,
           child: Stack(
             children: <Widget>[
+              // The source glass and the menu's glass are one group: they
+              // melt into each other where they come close.
+              if ((p < 0.999 || _closing) && !_sourceGone)
+                Positioned.fromRect(
+                  rect: sourceRect,
+                  child: Glass(
+                    tint: _sourceTint,
+                    brightness: widget.brightness,
+                    reduceTransparency: widget.reduceTransparency,
+                    child: Opacity(
+                      opacity: 1 - shown,
+                      child: Center(
+                        child: Transform.scale(
+                          scale: ks,
+                          child: OverflowBox(
+                            maxWidth: s.width,
+                            maxHeight: s.height,
+                            child: SizedBox(
+                              width: s.width,
+                              height: s.height,
+                              child: _sourceContent,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               _menuGlass(
                 menu: menu,
                 menuRect: menuRect,
@@ -1089,29 +1185,6 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
                 dark: dark,
                 shown: shown,
               ),
-              if (shown < 0.999 && !_sourceGone)
-                Positioned.fromRect(
-                  rect: menuRect,
-                  child: IgnorePointer(
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(radius),
-                      child: Opacity(
-                        opacity: (1.0 - shown * 2.0).clamp(0.0, 1.0),
-                        child: Center(
-                          child: OverflowBox(
-                            maxWidth: s.width,
-                            maxHeight: s.height,
-                            child: SizedBox(
-                              width: s.width,
-                              height: s.height,
-                              child: Center(child: _sourceContent),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
             ],
           ),
         ),
@@ -1459,8 +1532,8 @@ class _GlassMenuOverlayState extends State<_GlassMenuOverlay>
                               child: Center(
                                 child: CustomPaint(
                                   size: const Size(12.67, 9.33),
-                                  painter: _MenuGlyphPainter(
-                                    _MenuGlyph.chevronDown,
+                                  painter: MenuGlyphPainter(
+                                    MenuGlyph.chevronDown,
                                     color,
                                   ),
                                 ),
@@ -1724,7 +1797,7 @@ class _GlassMenuRow extends StatelessWidget {
                   child: Center(
                     child: CustomPaint(
                       size: const Size(13.33, 12.33),
-                      painter: _MenuGlyphPainter(_MenuGlyph.check, color),
+                      painter: MenuGlyphPainter(MenuGlyph.check, color),
                     ),
                   ),
                 ),
@@ -1766,7 +1839,7 @@ class _GlassMenuRow extends StatelessWidget {
                   child: Center(
                     child: CustomPaint(
                       size: const Size(13.33, 12.33),
-                      painter: _MenuGlyphPainter(_MenuGlyph.check, color),
+                      painter: MenuGlyphPainter(MenuGlyph.check, color),
                     ),
                   ),
                 ),
@@ -1778,7 +1851,7 @@ class _GlassMenuRow extends StatelessWidget {
                   child: Center(
                     child: CustomPaint(
                       size: const Size(9.33, 12.67),
-                      painter: _MenuGlyphPainter(_MenuGlyph.chevron, color),
+                      painter: MenuGlyphPainter(MenuGlyph.chevron, color),
                     ),
                   ),
                 ),
@@ -1880,50 +1953,6 @@ class _GlassMenuTile extends StatelessWidget {
   }
 }
 
-enum _MenuGlyph { check, chevron, chevronDown }
-
-class _MenuGlyphPainter extends CustomPainter {
-  const _MenuGlyphPainter(this.glyph, this.color);
-
-  final _MenuGlyph glyph;
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    // UIKit's glyphs (SF Symbols, subheadline semibold small): strokes of
-    // about 1.6pt for the checkmark and 1.8pt for the chevron.
-    final Paint paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = glyph == _MenuGlyph.check ? 1.6 : 1.8
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-    final double w = size.width, h = size.height;
-    final Path path = switch (glyph) {
-      _MenuGlyph.check =>
-        Path()
-          ..moveTo(1, h * 0.56)
-          ..lineTo(w * 0.36, h - 1)
-          ..lineTo(w - 1, 1),
-      _MenuGlyph.chevron =>
-        Path()
-          ..moveTo(2, 1)
-          ..lineTo(w - 2, h / 2)
-          ..lineTo(2, h - 1),
-      _MenuGlyph.chevronDown =>
-        Path()
-          ..moveTo(1, 2)
-          ..lineTo(w / 2, h - 2)
-          ..lineTo(w - 1, 2),
-    };
-    canvas.drawPath(path, paint);
-  }
-
-  @override
-  bool shouldRepaint(_MenuGlyphPainter old) =>
-      old.glyph != glyph || old.color != color;
-}
-
 /// A context menu's view in the overlay: [child] laid out at [size] and
 /// drawn [scale] times larger, its corners continuous (13pt at its own
 /// size), over a shadow cast by its opaque pixels ([shadow] of UIKit's: black at 0.27, a sigma
@@ -2012,6 +2041,7 @@ class GlassMenuAnchor extends StatefulWidget {
     this.reduceMotion = false,
     this.menuTextStyle,
     this.sourceTint,
+    this.fixedOrder = false,
     this.onClose,
     this.builder,
     this.child,
@@ -2043,6 +2073,10 @@ class GlassMenuAnchor extends StatefulWidget {
 
   /// Optional tint for the morphing source glass to match the trigger.
   final Color? sourceTint;
+
+  /// Keeps the rows in their order when the menu opens upward (see
+  /// [showGlassMenu]).
+  final bool fixedOrder;
 
   /// Called once the menu finishes closing.
   final VoidCallback? onClose;
@@ -2125,6 +2159,7 @@ class _GlassMenuAnchorState extends State<GlassMenuAnchor> {
         items: items,
         sourceContent: widget.sourceContent,
         sourceTint: widget.sourceTint,
+        fixedOrder: widget.fixedOrder,
         brightness: widget.brightness,
         reduceTransparency: widget.reduceTransparency,
         reduceMotion: widget.reduceMotion,
@@ -2160,36 +2195,22 @@ class _GlassMenuAnchorState extends State<GlassMenuAnchor> {
       hidden: open || _GlassHiddenScope.above(context),
       child: _Hidden(hidden: open, child: raw),
     );
-    // When a custom builder is supplied, it owns invoking [open] (avoiding
-    // competing tap handlers or double opens).
+    // A hold (the long press's recognizer, shared by the three ways in)
+    // lifts the menu open and tracks the finger; a tap is the trigger's own,
+    // or, with a builder, the builder's (it invokes [open]).
     if (widget.builder != null) {
-      return child;
+      return RawGestureDetector(
+        behavior: HitTestBehavior.translucent,
+        gestures: _holdGestures(const Duration(milliseconds: 300)),
+        child: child,
+      );
     }
     if (widget.longPress) {
       // A long press wins over the child's tap; its moves and lift go to
       // the menu.
       return RawGestureDetector(
         behavior: HitTestBehavior.translucent,
-        gestures: <Type, GestureRecognizerFactory>{
-          LongPressGestureRecognizer:
-              GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
-                () => LongPressGestureRecognizer(
-                  duration: GlassMenuAnchor.longPressDelay,
-                ),
-                (LongPressGestureRecognizer r) {
-                  r
-                    ..onLongPressStart = _longPressed
-                    ..onLongPressMoveUpdate = (LongPressMoveUpdateDetails d) {
-                      _menu?.currentState?.track(_toOverlay(d.globalPosition));
-                    }
-                    ..onLongPressEnd = (LongPressEndDetails d) {
-                      _menu?.currentState?.release(
-                        _toOverlay(d.globalPosition),
-                      );
-                    };
-                },
-              ),
-        },
+        gestures: _holdGestures(GlassMenuAnchor.longPressDelay),
         child: child,
       );
     }
@@ -2206,11 +2227,18 @@ class _GlassMenuAnchorState extends State<GlassMenuAnchor> {
                 r.onTap = widget.enabled ? _open : null;
               },
             ),
+        ..._holdGestures(const Duration(milliseconds: 300)),
+      },
+      child: child,
+    );
+  }
+
+  // The long press that opens the menu and follows the finger to a row.
+  Map<Type, GestureRecognizerFactory> _holdGestures(Duration duration) =>
+      <Type, GestureRecognizerFactory>{
         LongPressGestureRecognizer:
             GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
-              () => LongPressGestureRecognizer(
-                duration: const Duration(milliseconds: 300),
-              ),
+              () => LongPressGestureRecognizer(duration: duration),
               (LongPressGestureRecognizer r) {
                 r
                   ..onLongPressStart = _longPressed
@@ -2218,16 +2246,11 @@ class _GlassMenuAnchorState extends State<GlassMenuAnchor> {
                     _menu?.currentState?.track(_toOverlay(d.globalPosition));
                   }
                   ..onLongPressEnd = (LongPressEndDetails d) {
-                    _menu?.currentState?.release(
-                      _toOverlay(d.globalPosition),
-                    );
+                    _menu?.currentState?.release(_toOverlay(d.globalPosition));
                   };
               },
             ),
-      },
-      child: child,
-    );
-  }
+      };
 }
 
 /// Skips painting [child] while [hidden], keeping its layout and hit

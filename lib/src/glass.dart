@@ -22,6 +22,8 @@ import 'frame_sampler.dart';
 import 'glass_backdrop.dart';
 import 'screen_anchor.dart';
 import 'uniforms.dart';
+import 'menu_glyph.dart';
+import 'popover_motion.dart';
 import 'shader_program.dart';
 import 'tab_bar/appearance.dart';
 import 'tab_bar/spring.dart';

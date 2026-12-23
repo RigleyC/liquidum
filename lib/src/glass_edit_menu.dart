@@ -706,7 +706,7 @@ class _EditContent extends StatelessWidget {
                     child: Center(
                       child: CustomPaint(
                         size: const Size(11.67, 16),
-                        painter: _MenuGlyphPainter(_MenuGlyph.chevron, ink),
+                        painter: MenuGlyphPainter(MenuGlyph.chevron, ink),
                       ),
                     ),
                   ),

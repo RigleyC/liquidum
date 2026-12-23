@@ -77,6 +77,7 @@ class GlassButton extends StatelessWidget {
     this.prominent = false,
     this.style = GlassStyle.regular,
     this.tint,
+    this.background,
     this.size = GlassButtonSize.medium,
   }) : assert(
          label != null || icon != null || child != null,
@@ -132,6 +133,10 @@ class GlassButton extends StatelessWidget {
   /// The fill of a [prominent] button: the system blue by default. UIKit's
   /// plain and clear glass buttons ignore it.
   final Color? tint;
+
+  /// The fill of a button that is not [prominent]: its glass is tinted with
+  /// it, as the button's surface in a plain look. The label keeps its color.
+  final Color? background;
 
   /// UIKit's button size: [GlassButtonSize.medium] by default.
   final GlassButtonSize size;
@@ -260,14 +265,9 @@ class GlassButton extends StatelessWidget {
           return Padding(
             padding: padding ?? EdgeInsets.zero,
             child: IconTheme.merge(
-              data: IconThemeData(
-                color: fg.withValues(alpha: _enabled ? fg.a : 0.3),
-                size: resolvedIconSize,
-              ),
+              data: IconThemeData(color: fg, size: resolvedIconSize),
               child: DefaultTextStyle.merge(
-                style: TextStyle(
-                  color: fg.withValues(alpha: _enabled ? fg.a : 0.3),
-                ),
+                style: TextStyle(color: fg),
                 child: Opacity(
                   opacity: _enabled ? 1 : 0.3,
                   child: Center(
@@ -318,7 +318,7 @@ class GlassButton extends StatelessWidget {
       child: Glass._button(
         _material,
         style: style,
-        tint: _fill,
+        tint: _fill ?? (prominent ? null : background),
         brightness: brightness,
         reduceTransparency: reduceTransparency,
         interactive: _enabled,

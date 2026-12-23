@@ -73,9 +73,15 @@ bool stage(float bit) {
 
 // ---- Geometry, in capture pixels.
 
+// The corner radius of a shape s: half its short side unless a file that
+// includes this one overrides it (backdrop.frag caps the platter's).
+#ifndef CORNER_RADIUS
+#define CORNER_RADIUS(s) min((s).z, (s).w)
+#endif
+
 // Signed distance to a capsule-cornered box (radius = half the short side).
 float capsule(vec2 p, vec4 s) {
-  return roundBox(p, s, min(s.z, s.w));
+  return roundBox(p, s, CORNER_RADIUS(s));
 }
 
 // Outward direction of the capsule's distance, blended by `oval` toward the
@@ -83,7 +89,7 @@ float capsule(vec2 p, vec4 s) {
 // ovalization, which this matches to within 1.3 degrees (median) over its
 // lens's displacement field.
 vec2 outward(vec2 p, vec4 s, float oval) {
-  return roundOutward(p, s, min(s.z, s.w), oval);
+  return roundOutward(p, s, CORNER_RADIUS(s), oval);
 }
 
 // ---- Lighting.

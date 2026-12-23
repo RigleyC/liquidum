@@ -69,17 +69,6 @@ abstract final class _PopoverMetrics {
   static const double shadowReach = 150;
   static final ShaderProgram shadow = ShaderProgram('popover_shadow.frag');
 
-  // Shown, it scales up from nothing and fades in on one spring, while its
-  // middle comes from the arrow's tip to its place on a slightly bouncier
-  // one that starts a moment later; dismissed, it goes back into the tip on
-  // stiffer, nearly critical springs (scale, opacity and middle each its
-  // own). Fitted to UIKit's frames (.research/popfit.py; RMS 0.001-0.008).
-  static const (double, double) showScale = (18.0, 0.80);
-  static const (double, double) showTravel = (17.0, 0.735);
-  static const double travelDelay = 0.026;
-  static const (double, double) hideScale = (17.6, 0.90);
-  static const (double, double) hideOpacity = (16.8, 0.85);
-  static const (double, double) hideTravel = (21.7, 0.95);
 }
 
 enum _PopoverSide { above, below, right, left }
@@ -225,65 +214,6 @@ _PopoverPlace _placePopover({
     ),
   };
   return (body: body, tip: tip, side: chosen);
-}
-
-// The popover's motion (see _PopoverMetrics): its scale, its opacity, and
-// how far its middle has come from the arrow's tip to its place.
-class _PopoverMotion {
-  static GlassSpring _spring((double, double) omegaZeta) => GlassSpring(
-    response: 2 * math.pi / omegaZeta.$1,
-    dampingRatio: omegaZeta.$2,
-  );
-
-  final GlassSpring scale = _spring(_PopoverMetrics.showScale);
-  final GlassSpring opacity = _spring(_PopoverMetrics.showScale);
-  final GlassSpring travel = _spring(_PopoverMetrics.showTravel);
-  double _delay = 0;
-
-  static void _configure(GlassSpring spring, (double, double) omegaZeta) =>
-      spring.configure(2 * math.pi / omegaZeta.$1, omegaZeta.$2);
-
-  void show() {
-    scale.target = 1;
-    opacity.target = 1;
-    _delay = _PopoverMetrics.travelDelay;
-  }
-
-  void hide() {
-    _configure(scale, _PopoverMetrics.hideScale);
-    _configure(opacity, _PopoverMetrics.hideOpacity);
-    _configure(travel, _PopoverMetrics.hideTravel);
-    scale.target = 0;
-    opacity.target = 0;
-    travel.target = 0;
-    _delay = 0;
-  }
-
-  void step(double dt) {
-    scale.step(dt);
-    opacity.step(dt);
-    if (_delay > 0) {
-      _delay -= dt;
-      if (_delay <= 0) {
-        travel.target = 1;
-        travel.step(-_delay);
-        _delay = 0;
-      }
-    } else {
-      travel.step(dt);
-    }
-  }
-
-  bool get isSettled =>
-      _delay <= 0 && scale.isSettled && opacity.isSettled && travel.isSettled;
-
-  void settle() {
-    scale.snap(scale.target);
-    opacity.snap(opacity.target);
-    travel.snap(travel.target);
-  }
-
-  double get shown => opacity.value.clamp(0.0, 1.0);
 }
 
 // Lays a popover's glass out by its source (the child: the glass, sized to
@@ -661,7 +591,7 @@ class _GlassPopoverState<T> extends State<_GlassPopover<T>>
     with TickerProviderStateMixin {
   late final Ticker _ticker = createTicker(_tick);
   Duration? _last;
-  final _PopoverMotion _motion = _PopoverMotion();
+  final PopoverMotion _motion = PopoverMotion();
   // The glass's presence, as drawn (GlassPresence).
   late final AnimationController _presence = AnimationController(
     vsync: this,

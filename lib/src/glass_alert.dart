@@ -304,9 +304,9 @@ class _GlassAlertState extends State<_GlassAlert>
   );
 
   // Presented from a source: a popover's motion, and its arrow.
-  late final _PopoverMotion? _pop = widget.route.source == null
+  late final PopoverMotion? _pop = widget.route.source == null
       ? null
-      : _PopoverMotion();
+      : PopoverMotion();
   final ValueNotifier<_GlassArrow?> _arrow = ValueNotifier<_GlassArrow?>(null);
 
   bool _dismissing = false;
@@ -367,7 +367,7 @@ class _GlassAlertState extends State<_GlassAlert>
   void _tick(Duration elapsed) {
     final Duration? last = _last;
     _last = elapsed;
-    final _PopoverMotion? pop = _pop;
+    final PopoverMotion? pop = _pop;
     if (last != null) {
       final double dt = (elapsed - last).inMicroseconds / 1e6;
       _shown.step(dt);
@@ -544,7 +544,7 @@ class _GlassAlertState extends State<_GlassAlert>
     final bool dark =
         MediaQuery.platformBrightnessOf(context) == Brightness.dark;
     _arrange(MediaQuery.textScalerOf(context));
-    final _PopoverMotion? pop = _pop;
+    final PopoverMotion? pop = _pop;
     final double shown = pop?.shown ?? _shown.value.clamp(0.0, 1.0);
     // Growing in only as it is shown; it fades away at its size.
     final double scale = _dismissing
