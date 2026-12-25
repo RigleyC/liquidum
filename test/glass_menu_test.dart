@@ -226,4 +226,42 @@ void main() {
     expect(chosen, 'two');
     expect(find.text('One'), findsNothing);
   });
+
+  testWidgets('text in a leading and in the source has a text style', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(
+      app(
+        DefaultTextStyle(
+          style: const TextStyle(fontSize: 13, decoration: TextDecoration.none),
+          child: GlassMenuAnchor(
+            sourceContent: const Text('S'),
+            items: () => <GlassMenuItem>[
+              GlassMenuItem(
+                label: 'One',
+                leading: const Text('L'),
+                onPressed: () {},
+              ),
+            ],
+            builder: (BuildContext context, VoidCallback? open) =>
+                GestureDetector(onTap: open, child: const Text('Open')),
+          ),
+        ),
+      ),
+    );
+    TextStyle styleOf(String text) => tester
+        .widget<RichText>(
+          find.descendant(of: find.text(text), matching: find.byType(RichText)),
+        )
+        .text
+        .style!;
+    await tester.tap(find.text('Open'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(styleOf('S').decoration, TextDecoration.none);
+    expect(styleOf('S').fontSize, 13);
+    await tester.pumpAndSettle();
+    expect(styleOf('L').decoration, TextDecoration.none);
+    expect(styleOf('L').color, styleOf('One').color);
+  });
 }

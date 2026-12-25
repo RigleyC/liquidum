@@ -3,6 +3,9 @@
 * Fix: the tab bar's glass follows its page. A page that slid in or out over
   the bar's own moved it without painting it, and its glass stayed where it
   was last painted, beside its place, until a touch painted it again.
+* Fix: text in a menu item's `leading` and in `GlassMenuAnchor.sourceContent`
+  has a text style in the menu's overlay. It was drawn with the yellow
+  underline of text without one.
 * New: `GlassContextMenu.openDelay`, how long a finger rests before the menu
   opens. It stays 0.8s, as UIKit's, unless given.
 * Fix: the tab bar no longer makes thousands of uniform slots the first time

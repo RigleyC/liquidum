@@ -64,7 +64,8 @@ class GlassMenuItem {
 
   /// A widget before the label in place of [icon], such as an app's own
   /// icon. It is given the row's color and a 21pt icon size through an
-  /// [IconTheme]; when both are set, [leading] is drawn.
+  /// [IconTheme], and the row's text style; when both are set, [leading] is
+  /// drawn.
   final Widget? leading;
 
   /// Called when the item is chosen (the menu closes); null disables it.
@@ -1810,9 +1811,12 @@ class _GlassMenuRow extends StatelessWidget {
                   child: Center(
                     child: item.icon != null
                         ? Icon(item.icon, size: 21, color: color)
-                        : IconTheme.merge(
-                            data: IconThemeData(color: color, size: 21),
-                            child: item.leading!,
+                        : DefaultTextStyle(
+                            style: style,
+                            child: IconTheme.merge(
+                              data: IconThemeData(color: color, size: 21),
+                              child: item.leading!,
+                            ),
                           ),
                   ),
                 ),
@@ -1889,6 +1893,13 @@ class _GlassMenuTile extends StatelessWidget {
         : item.destructive
         ? GlassTabBarStyle.resolve(GlassTabBarStyle.systemRed, dark: dark)
         : base;
+    final TextStyle style = TextStyle(
+      fontSize: 12,
+      height: 16.33 / 12,
+      fontWeight: FontWeight.w500,
+      color: color,
+      decoration: TextDecoration.none,
+    );
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTapDown: enabled ? (_) => onHighlight(item) : null,
@@ -1922,9 +1933,12 @@ class _GlassMenuTile extends StatelessWidget {
                 child: Center(
                   child: item.icon != null
                       ? Icon(item.icon, size: 21, color: color)
-                      : IconTheme.merge(
-                          data: IconThemeData(color: color, size: 21),
-                          child: item.leading!,
+                      : DefaultTextStyle(
+                          style: style,
+                          child: IconTheme.merge(
+                            data: IconThemeData(color: color, size: 21),
+                            child: item.leading!,
+                          ),
                         ),
                 ),
               ),
@@ -1937,13 +1951,7 @@ class _GlassMenuTile extends StatelessWidget {
                 maxLines: 2,
                 textAlign: TextAlign.center,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12,
-                  height: 16.33 / 12,
-                  fontWeight: FontWeight.w500,
-                  color: color,
-                  decoration: TextDecoration.none,
-                ),
+                style: style,
               ),
             ),
           ],
@@ -2105,8 +2113,10 @@ class _GlassMenuAnchorState extends State<GlassMenuAnchor> {
 
   Rect? _localSource() {
     final RenderObject? box = context.findRenderObject();
-    final RenderObject? overlayBox =
-        Overlay.maybeOf(context, rootOverlay: true)?.context.findRenderObject();
+    final RenderObject? overlayBox = Overlay.maybeOf(
+      context,
+      rootOverlay: true,
+    )?.context.findRenderObject();
     if (box is! RenderBox ||
         !box.attached ||
         overlayBox is! RenderBox ||
@@ -2138,12 +2148,16 @@ class _GlassMenuAnchorState extends State<GlassMenuAnchor> {
       state
         ..updateItems(widget.items())
         ..updateSource(
-          widget.sourceContent,
+          _themed(widget.sourceContent),
           tint: widget.sourceTint,
           source: _localSource(),
         );
     });
   }
+
+  // The overlay is outside the app's themes and text style, so the source's
+  // content carries the ones it has here.
+  Widget _themed(Widget content) => InheritedTheme.captureAll(context, content);
 
   void _open() {
     if (_menu != null || !mounted || !widget.enabled) {
@@ -2157,7 +2171,7 @@ class _GlassMenuAnchorState extends State<GlassMenuAnchor> {
       _menu = _showGlassMenu(
         context: context,
         items: items,
-        sourceContent: widget.sourceContent,
+        sourceContent: _themed(widget.sourceContent),
         sourceTint: widget.sourceTint,
         fixedOrder: widget.fixedOrder,
         brightness: widget.brightness,
