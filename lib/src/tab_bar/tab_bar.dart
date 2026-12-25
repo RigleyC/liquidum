@@ -22,7 +22,7 @@ import '../glass.dart'
         showGlassMenu;
 import '../glass_backdrop.dart';
 import '../popover_motion.dart';
-import '../screen_anchor.dart' show GlassPassLayer;
+import '../screen_anchor.dart' show GlassPassLayer, ScreenAnchorLayer;
 import '../shader_program.dart';
 import '../uniforms.dart';
 import 'appearance.dart';
@@ -2565,6 +2565,8 @@ class _RenderGlassTabBar extends RenderBox
   final BackdropKey _sharedCapture = BackdropKey();
   final BackdropKey _lensOwnCapture = BackdropKey();
 
+  final LayerHandle<ScreenAnchorLayer> _anchor =
+      LayerHandle<ScreenAnchorLayer>();
   final LayerHandle<ClipRectLayer> _barClip = LayerHandle<ClipRectLayer>();
   final LayerHandle<GlassPassLayer> _barPass = LayerHandle<GlassPassLayer>();
   final LayerHandle<ClipRectLayer> _lensClip = LayerHandle<ClipRectLayer>();
@@ -2586,7 +2588,7 @@ class _RenderGlassTabBar extends RenderBox
   bool get _drawsGlass =>
       (_debugView == GlassTabBarDebugView.none ||
           _debugView == GlassTabBarDebugView.sampling) &&
-      ui.ImageFilter.isShaderFilterSupported;
+      ShaderProgram.filtersSupported;
 
   @override
   bool get alwaysNeedsCompositing => _drawsGlass;
@@ -2651,6 +2653,7 @@ class _RenderGlassTabBar extends RenderBox
 
   void _clearGlassLayers() {
     _clearFrost();
+    _anchor.layer = null;
     _barClip.layer = null;
     _barPass.layer = null;
     _lensClip.layer = null;
@@ -2718,17 +2721,7 @@ class _RenderGlassTabBar extends RenderBox
   /// and its selection (collapsing into [circle] as the bar minimizes or
   /// searches), the search tab's circle (growing into its field), the
   /// accessory and the field's close button (each empty when there is none).
-  ({
-    Rect platter,
-    Rect lens,
-    Rect search,
-    Rect accessory,
-    Rect close,
-    Rect circle,
-    Rect searchCircle,
-    Rect field,
-  })
-  _shapes() {
+  _GlassShapes _shapes() {
     final double row = _barRowHeight;
     final double mid = _barRowTop + row / 2;
     final double d = _minimizedSize;
@@ -2929,17 +2922,7 @@ class _RenderGlassTabBar extends RenderBox
   // layout): for semantics, and for where the field's text is on screen.
   // Returns whether any moved.
   bool _placeExtras(
-    ({
-      Rect platter,
-      Rect lens,
-      Rect search,
-      Rect accessory,
-      Rect close,
-      Rect circle,
-      Rect searchCircle,
-      Rect field,
-    })
-    shapes,
+    _GlassShapes shapes,
   ) {
     var moved = false;
     void place(RenderBox? child, Offset at) {
@@ -2967,17 +2950,7 @@ class _RenderGlassTabBar extends RenderBox
 
   // Where the field's content sits: at the field's leading end.
   Offset _fieldOrigin(
-    ({
-      Rect platter,
-      Rect lens,
-      Rect search,
-      Rect accessory,
-      Rect close,
-      Rect circle,
-      Rect searchCircle,
-      Rect field,
-    })
-    shapes,
+    _GlassShapes shapes,
   ) {
     final bool rtl = _textDirection == TextDirection.rtl;
     final Rect f = shapes.search;
@@ -3139,10 +3112,6 @@ class _RenderGlassTabBar extends RenderBox
     while (_passes.length < 4) {
       _passes.add(_BackdropUniforms(program, program.fragmentShader()));
     }
-    final _CaptureSpace space = _CaptureSpace(
-      getTransformTo(null),
-      _devicePixelRatio,
-    );
     final shapes = _shapes();
     final Rect platter = shapes.platter;
     final Rect lens = shapes.lens;
@@ -3160,28 +3129,7 @@ class _RenderGlassTabBar extends RenderBox
         (_searchSelected ? (_lift ?? _physics.liftProgress) : 1.0) *
         contentAlpha;
 
-    // The same geometry for every pass, in capture pixels.
-    final Rect platterPixels = space.rect(platter);
-    final Rect lensPixels = space.rect(lens);
-    final Rect searchPixels = _hasSearch
-        ? space.rect(shapes.search)
-        : Rect.zero;
-    final Rect accessoryPixels = _hasAccessory
-        ? space.rect(shapes.accessory)
-        : Rect.zero;
-    final Rect closePixels = shapes.close.isEmpty
-        ? Rect.zero
-        : space.rect(shapes.close);
-    final Offset finger = touch == null ? Offset.zero : space.point(touch);
     final Rect inspector = _inspectorRect;
-    final Rect inspectorPixels = space.rect(inspector);
-    final Rect window = space.rect(
-      Rect.fromCenter(
-        center: lens.center,
-        width: inspector.width / _inspectorZoom,
-        height: inspector.height / _inspectorZoom,
-      ),
-    );
 
     // The glass's optics are in its own points: the lens is drawn scaled by
     // the platter and by its flex, the platter by its swell and stretch.
@@ -3196,7 +3144,6 @@ class _RenderGlassTabBar extends RenderBox
     // The tabs' content is laid out in the physics' coordinates. As the
     // platter collapses it stays in place, fading and blurring, and the
     // platter's shape clips it, as UIKit's does.
-    final Offset barOrigin = space.point(_platterOrigin);
     final Offset platterCenter = _physics.size.center(Offset.zero);
     final Offset drift = _physics.platterDrift;
     final Size squeeze = Size(_physics.platterScaleX, _physics.platterScaleY);
@@ -3208,14 +3155,6 @@ class _RenderGlassTabBar extends RenderBox
     final double glowAlpha = _optics & GlassTabBarOptics.press != 0
         ? _physics.glowAlpha
         : 0;
-    final double glowRadius = space.pointSize * _physics.glowSize / 2;
-    final double glowSigma = space.pointSize * _physics.glowSigma;
-    final double glowPeak =
-        1 - math.exp(-glowRadius * glowRadius / (2 * glowSigma * glowSigma));
-    final double glowVariance = glowRadius * glowRadius / (2 * glowPeak);
-    final Offset glowPixels = glowCenter == null
-        ? Offset.zero
-        : space.point(glowCenter + _platterOrigin);
 
     // The appearance's color inputs.
     final GlassAppearance appearance = _appearance;
@@ -3225,54 +3164,101 @@ class _RenderGlassTabBar extends RenderBox
     final (double, double, double) lensRim = appearance.lensRim;
     final (double, double, double) pill = appearance.pill;
     final (double, double) symbol = appearance.symbol;
-    final glassTint = decorationTint(
-      _glass,
-      platterPixels,
-      textDirection: _textDirection,
-      dark: _contentDark,
-    );
-    final restTint = decorationTint(
-      _indicator,
-      lensPixels,
-      textDirection: _textDirection,
-      dark: _contentDark,
-    );
-    final lensTint = decorationTint(
-      _lens,
-      lensPixels,
-      textDirection: _textDirection,
-      dark: _contentDark,
-    );
 
-    ui.ImageFilter passFilter(int pass) {
+    // Where the glass is on screen, for every pass, from the bar's
+    // coordinates to the screen's: worked out as the bar paints, and again
+    // when it moves without painting (its page slides).
+    _PassGeometry geometryAt(Matrix4 toScreen) {
+      final space = _CaptureSpace(toScreen);
+      final Rect platterPixels = space.rect(platter);
+      final Rect lensPixels = space.rect(lens);
+      final double glowRadius = space.pointSize * _physics.glowSize / 2;
+      final double glowSigma = space.pointSize * _physics.glowSigma;
+      final double glowPeak =
+          1 - math.exp(-glowRadius * glowRadius / (2 * glowSigma * glowSigma));
+      return (
+        pointSize: space.pointSize,
+        platter: platterPixels,
+        lens: lensPixels,
+        search: _hasSearch ? space.rect(shapes.search) : Rect.zero,
+        accessory: _hasAccessory ? space.rect(shapes.accessory) : Rect.zero,
+        close: shapes.close.isEmpty ? Rect.zero : space.rect(shapes.close),
+        finger: touch == null ? Offset.zero : space.point(touch),
+        inspector: space.rect(inspector),
+        window: space.rect(
+          Rect.fromCenter(
+            center: lens.center,
+            width: inspector.width / _inspectorZoom,
+            height: inspector.height / _inspectorZoom,
+          ),
+        ),
+        barOrigin: space.point(_platterOrigin),
+        glow: glowCenter == null
+            ? Offset.zero
+            : space.point(glowCenter + _platterOrigin),
+        glowPeak: glowPeak,
+        glowVariance: glowRadius * glowRadius / (2 * glowPeak),
+        glassTint: decorationTint(
+          _glass,
+          platterPixels,
+          textDirection: _textDirection,
+          dark: _contentDark,
+        ),
+        restTint: decorationTint(
+          _indicator,
+          lensPixels,
+          textDirection: _textDirection,
+          dark: _contentDark,
+        ),
+        lensTint: decorationTint(
+          _lens,
+          lensPixels,
+          textDirection: _textDirection,
+          dark: _contentDark,
+        ),
+      );
+    }
+
+    // The filter of [pass], with the glass where [at] has it.
+    ui.ImageFilter passFilter(int pass, _PassGeometry at) {
       final _BackdropUniforms u = _passes[pass]
         ..pass.set(
           pass.toDouble(),
           diagnostic ? 1 : 0,
-          space.pointSize,
+          at.pointSize,
           _ovalization,
         )
-        ..platter.setRect(platterPixels)
-        ..lens.setRect(lensPixels)
+        ..platter.setRect(at.platter)
+        ..lens.setRect(at.lens)
         ..optics.set(
           _lift ?? _physics.liftProgress,
           lensScale,
           platterScale,
           _optics.toDouble(),
         )
-        ..touch.set(finger.dx, finger.dy, touch == null ? 0 : 1, _physics.press)
-        ..inspector.set(
-          inspectorPixels.left,
-          inspectorPixels.top,
-          inspectorPixels.width,
-          inspectorPixels.height,
+        ..touch.set(
+          at.finger.dx,
+          at.finger.dy,
+          touch == null ? 0 : 1,
+          _physics.press,
         )
-        ..window.set(window.left, window.top, window.width, window.height)
+        ..inspector.set(
+          at.inspector.left,
+          at.inspector.top,
+          at.inspector.width,
+          at.inspector.height,
+        )
+        ..window.set(
+          at.window.left,
+          at.window.top,
+          at.window.width,
+          at.window.height,
+        )
         // The atlas's size as rendered: whole pixels, so at a fractional
         // pixel ratio a little more than the bounds it was drawn in.
         ..content.set(
-          barOrigin.dx,
-          barOrigin.dy,
+          at.barOrigin.dx,
+          at.barOrigin.dy,
           atlas.width / _devicePixelRatio,
           atlas.height / _devicePixelRatio,
         )
@@ -3295,10 +3281,10 @@ class _RenderGlassTabBar extends RenderBox
           _atlasSlot,
         )
         ..glow.set(
-          glowPixels.dx,
-          glowPixels.dy,
-          1 / (2 * glowVariance),
-          glowCenter == null ? 0 : glowAlpha * glowPeak,
+          at.glow.dx,
+          at.glow.dy,
+          1 / (2 * at.glowVariance),
+          glowCenter == null ? 0 : glowAlpha * at.glowPeak,
         )
         ..face.set(face.$1, face.$2, face.$3, face.$4)
         // A decoration's own shadows replace UIKit's.
@@ -3320,23 +3306,70 @@ class _RenderGlassTabBar extends RenderBox
           (_contrast || _flatTint) ? 1 : 0,
           _hasOriginal ? 1 : 0,
         )
-        ..setTints(glassTint, restTint, lensTint)
+        ..setTints(at.glassTint, at.restTint, at.lensTint)
         ..setExtra(
-          searchPixels,
-          accessoryPixels,
-          closePixels,
+          at.search,
+          at.accessory,
+          at.close,
           contentAlpha,
           selectionAlpha,
           appearance.chroma,
           appearance.refraction,
           _blurSigma * (1 - contentAlpha),
-          _menuActive ? _menuCap * space.pointSize : 0,
+          _menuActive ? _menuCap * at.pointSize : 0,
         );
       // Filtered: the lens magnifies the content (the capture the engine
       // samples at the nearest pixel; the shader filters it).
       u.shader.setImageSampler(1, atlas, filterQuality: FilterQuality.low);
-      return ui.ImageFilter.shader(u.shader);
+      return ShaderProgram.filter(u.shader);
     }
+
+    // The passes, where the bar is as each frame is composited: a page that
+    // slides moves the bar behind its repaint boundary, without painting it.
+    final Matrix4 toScreen = Matrix4.diagonal3Values(
+      _devicePixelRatio,
+      _devicePixelRatio,
+      1,
+    )..multiply(getTransformTo(null));
+    final _PassGeometry painted = geometryAt(toScreen);
+    final ScreenAnchorLayer anchor = (_anchor.layer ??= ScreenAnchorLayer())
+      ..origin = offset
+      ..onPlace = (Matrix4 toScreen) {
+        final _PassGeometry at = geometryAt(toScreen);
+        _barPass.layer?.filter = passFilter(0, at);
+        _lensPass.layer?.filter = passFilter(1, at);
+        _inspectorPass.layer?.filter = passFilter(2, at);
+        _frostLight.layer?.filter = passFilter(3, at);
+      }
+      ..placedFor(toScreen);
+    context.pushLayer(
+      anchor,
+      (PaintingContext context, Offset offset) => _paintPasses(
+        context,
+        offset,
+        shapes: shapes,
+        selectionAlpha: selectionAlpha,
+        platterScale: platterScale,
+        diagnostic: diagnostic,
+        passFilter: (int pass) => passFilter(pass, painted),
+      ),
+      offset,
+    );
+  }
+
+  // The glass's passes, and what is drawn between them.
+  void _paintPasses(
+    PaintingContext context,
+    Offset offset, {
+    required _GlassShapes shapes,
+    required double selectionAlpha,
+    required double platterScale,
+    required bool diagnostic,
+    required ui.ImageFilter Function(int pass) passFilter,
+  }) {
+    final Rect platter = shapes.platter;
+    final Rect lens = shapes.lens;
+    final Rect inspector = _inspectorRect;
 
     // The decorations' shadows, with the glass's shapes as drawn: the
     // selection's fade as the lens lifts (the resting selection with the
@@ -3636,17 +3669,7 @@ class _RenderGlassTabBar extends RenderBox
   void _paintExtras(
     PaintingContext context,
     Offset offset,
-    ({
-      Rect platter,
-      Rect lens,
-      Rect search,
-      Rect accessory,
-      Rect close,
-      Rect circle,
-      Rect searchCircle,
-      Rect field,
-    })
-    shapes,
+    _GlassShapes shapes,
   ) {
     final GlassTabBarMinimize m = _minimize;
     // The accessory as it is.
@@ -4096,32 +4119,54 @@ class _RenderGlassTabBar extends RenderBox
 /// the pass the backdrop is captured from (the root pass, unless an
 /// ancestor draws into its own layer).
 class _CaptureSpace {
-  _CaptureSpace(this.toRoot, this.devicePixelRatio)
+  _CaptureSpace(this.toScreen)
     : pointSize =
-          devicePixelRatio *
-          (MatrixUtils.transformPoint(toRoot, const Offset(1, 0)) -
-                  MatrixUtils.transformPoint(toRoot, Offset.zero))
+          (MatrixUtils.transformPoint(toScreen, const Offset(1, 0)) -
+                  MatrixUtils.transformPoint(toScreen, Offset.zero))
               .distance;
 
-  final Matrix4 toRoot;
-  final double devicePixelRatio;
+  /// From the bar's coordinates to the screen's physical pixels.
+  final Matrix4 toScreen;
 
   /// One layout point, in capture pixels.
   final double pointSize;
 
-  Offset point(Offset p) =>
-      MatrixUtils.transformPoint(toRoot, p) * devicePixelRatio;
+  Offset point(Offset p) => MatrixUtils.transformPoint(toScreen, p);
 
-  Rect rect(Rect r) {
-    final Rect g = MatrixUtils.transformRect(toRoot, r);
-    return Rect.fromLTRB(
-      g.left * devicePixelRatio,
-      g.top * devicePixelRatio,
-      g.right * devicePixelRatio,
-      g.bottom * devicePixelRatio,
-    );
-  }
+  Rect rect(Rect r) => MatrixUtils.transformRect(toScreen, r);
 }
+
+/// The bar's glass shapes, in the bar's coordinates.
+typedef _GlassShapes = ({
+  Rect platter,
+  Rect lens,
+  Rect search,
+  Rect accessory,
+  Rect close,
+  Rect circle,
+  Rect searchCircle,
+  Rect field,
+});
+
+/// The bar's glass in capture pixels, as its passes' shaders take it.
+typedef _PassGeometry = ({
+  double pointSize,
+  Rect platter,
+  Rect lens,
+  Rect search,
+  Rect accessory,
+  Rect close,
+  Offset finger,
+  Rect inspector,
+  Rect window,
+  Offset barOrigin,
+  Offset glow,
+  double glowPeak,
+  double glowVariance,
+  GlassDecorationTint glassTint,
+  GlassDecorationTint restTint,
+  GlassDecorationTint lensTint,
+});
 
 /// Named bindings into the field shader: the bar drawn without glass.
 class _FieldUniforms {

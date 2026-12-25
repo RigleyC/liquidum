@@ -18,7 +18,7 @@ part of 'glass.dart';
 /// )
 /// ```
 ///
-/// While a finger rests on [child], it slowly grows; after 0.8s it lifts
+/// While a finger rests on [child], it slowly grows; after [openDelay] it lifts
 /// over the dimmed screen with a soft shadow and the menu grows out of it,
 /// beside it on the side with more room. The finger can then slide onto a
 /// row and lift to choose it; lifting it anywhere else leaves the menu
@@ -30,10 +30,20 @@ part of 'glass.dart';
 /// follows its opaque pixels.
 class GlassContextMenu extends StatefulWidget {
   /// A context menu of [items] for [child].
-  const GlassContextMenu({super.key, required this.items, required this.child});
+  const GlassContextMenu({
+    super.key,
+    required this.items,
+    this.openDelay = _ContextMetrics.openDelay,
+    required this.child,
+  });
 
   /// The menu's rows (see [GlassMenuItem]). With none, [child] has no menu.
   final List<GlassMenuItem> items;
+
+  /// How long a finger rests on [child] before the menu opens: 0.8s, as
+  /// measured on UIKit's context menu, unless given. At 0.2s, when [child]
+  /// starts to grow, or less, the menu opens without the growth.
+  final Duration openDelay;
 
   /// The view a long press lifts. Its own taps work as before.
   final Widget child;
@@ -175,7 +185,7 @@ class _GlassContextMenuState extends State<GlassContextMenu> {
           LongPressGestureRecognizer:
               GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
                 () => LongPressGestureRecognizer(
-                  duration: _ContextMetrics.openDelay,
+                  duration: widget.openDelay,
                 ),
                 (LongPressGestureRecognizer r) {
                   r

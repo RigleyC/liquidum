@@ -79,6 +79,29 @@ void main() {
     expect(actual.height, closeTo(expected.height, 0.6));
   }
 
+  testWidgets('openDelay opens the menu sooner', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      CupertinoApp(
+        home: Center(
+          child: GlassContextMenu(
+            items: const <GlassMenuItem>[GlassMenuItem(label: 'Copy')],
+            openDelay: const Duration(milliseconds: 500),
+            child: const SizedBox.square(dimension: 100),
+          ),
+        ),
+      ),
+    );
+    final TestGesture finger = await tester.startGesture(
+      tester.getCenter(find.byType(GlassContextMenu)),
+    );
+    await frames(tester, 0.45);
+    expect(find.text('Copy'), findsNothing);
+    await frames(tester, 0.2);
+    expect(find.text('Copy'), findsWidgets);
+    await finger.up();
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('a long press lifts the view and opens the menu below it', (
     WidgetTester tester,
   ) async {

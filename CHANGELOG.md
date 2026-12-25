@@ -1,5 +1,10 @@
 ## Unreleased
 
+* Fix: the tab bar's glass follows its page. A page that slid in or out over
+  the bar's own moved it without painting it, and its glass stayed where it
+  was last painted, beside its place, until a touch painted it again.
+* New: `GlassContextMenu.openDelay`, how long a finger rests before the menu
+  opens. It stays 0.8s, as UIKit's, unless given.
 * Fix: the tab bar no longer makes thousands of uniform slots the first time
   it paints its glass
   ([#56](https://github.com/mohamedalsamrai/liquidum/issues/56)). Its tints

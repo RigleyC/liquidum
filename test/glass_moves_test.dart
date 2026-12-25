@@ -621,6 +621,62 @@ void main() {
     expect(frost(), before.shift(const Offset(-100, 0)));
   });
 
+  testWidgets('a tab bar is where its page is, back from a page over it', (
+    WidgetTester tester,
+  ) async {
+    final navigator = GlobalKey<NavigatorState>();
+    final repaint = ValueNotifier<Color>(const Color(0xFF0088FF));
+    addTearDown(repaint.dispose);
+    await _pumpWithShaders(
+      tester,
+      CupertinoApp(
+        navigatorKey: navigator,
+        home: Align(
+          alignment: Alignment.bottomCenter,
+          child: RepaintBoundary(
+            child: ValueListenableBuilder<Color>(
+              valueListenable: repaint,
+              builder: (BuildContext context, Color color, _) => GlassTabBar(
+                items: const <GlassTabItem>[
+                  GlassTabItem(icon: SizedBox(), label: 'Home'),
+                  GlassTabItem(icon: SizedBox(), label: 'Radio'),
+                ],
+                selectedColor: color,
+                selectedIndex: 0,
+                onSelected: (_) {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final Offset rest = _origin(_anchors(tester).single);
+
+    navigator.currentState!.push(
+      CupertinoPageRoute<void>(builder: (_) => const SizedBox.expand()),
+    );
+    await tester.pumpAndSettle();
+    // It paints while its page slides back, then goes on without painting.
+    navigator.currentState!.pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    repaint.value = const Color(0xFFFF0000);
+    await tester.pumpAndSettle();
+
+    final ScreenAnchorLayer anchor = _anchors(tester).single;
+    expect(_origin(anchor), rest);
+    for (final BackdropFilterLayer layer in _filters(anchor)) {
+      if (created.contains(layer.filter)) {
+        expect(
+          created.indexOf(layer.filter!),
+          greaterThanOrEqualTo(created.length - 4),
+          reason: 'its shader filters are those of the last place',
+        );
+      }
+    }
+  });
+
   testWidgets('glass behind a repaint boundary follows a transform above it', (
     WidgetTester tester,
   ) async {
